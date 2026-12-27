@@ -1,0 +1,2239 @@
+--[[
+    Brookhaven RP — Sao chép Avatar + Kho Outfits + Toàn bộ Bundle (Bản sửa treo & nút Áp dụng)
+    Lưu thành: brookhaven_avatar.txt (hoặc .lua) rồi chạy trong executor.
+]]
+
+local Players = game:GetService("Players")
+local InsertService = game:GetService("InsertService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+for _, name in ipairs({"BrookhavenAvatarCopier", "BrookhavenOutfitLoader"}) do
+    local old = PlayerGui:FindFirstChild(name)
+    if old then old:Destroy() end
+end
+
+---------------------------------------------------------------------------
+-- TIỆN ÍCH & HTTP CÓ TIMEOUT (KHÔNG BAO GIỜ TREO QUÁ VÀI GIÂY)
+---------------------------------------------------------------------------
+local function encodeUrl(str)
+    return (tostring(str):gsub("[^%w%-_%.~]", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end))
+end
+
+local function safeHttpGet(url, timeout)
+    timeout = timeout or 4
+    local result = nil
+    local done = false
+    local headers = {
+        ["Accept"] = "application/json",
+        ["User-Agent"] = "Roblox/WinInet",
+    }
+
+    local function try(fn)
+        task.spawn(function()
+            local ok, res = pcall(fn)
+            if ok and type(res) == "string" and #res > 0 and not done then
+                result = res
+                done = true
+            end
+        end)
+    end
+
+    if type(request) == "function" then
+        try(function()
+            local r = request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if syn and type(syn.request) == "function" then
+        try(function()
+            local r = syn.request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if fluxus and type(fluxus.request) == "function" then
+        try(function()
+            local r = fluxus.request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if type(http_request) == "function" then
+        try(function()
+            local r = http_request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if http and type(http.get) == "function" then
+        try(function()
+            return http.get(url, { ["Accept"] = "application/json" }).Body
+        end)
+    end
+    if type(game.HttpGetAsync) == "function" then
+        try(function()
+            return game:HttpGetAsync(url)
+        end)
+    end
+    try(function()
+        return game:HttpGet(url)
+    end)
+
+    local t0 = os.clock()
+    while not done and (os.clock() - t0) < timeout do
+        task.wait(0.05)
+    end
+    return result
+end
+
+local function httpGetJson(url, timeout)
+    local body = safeHttpGet(url, timeout)
+    if not body or body == "" then return nil end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(body)
+    end)
+    if ok and type(data) == "table" then
+        return data
+    end
+    return nil
+end
+
+local function runWithTimeout(fn, timeout)
+    timeout = timeout or 6
+    local done, ok, result = false, false, nil
+    task.spawn(function()
+        ok, result = pcall(fn)
+        done = true
+    end)
+    local t0 = os.clock()
+    while not done and (os.clock() - t0) < timeout do
+        task.wait(0.05)
+    end
+    if done and ok then return result end
+    return nil
+end
+
+local function applyCorner(inst, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 10)
+    c.Parent = inst
+    return c
+end
+
+local function applyStroke(inst, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or Color3.fromRGB(70, 60, 105)
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0.35
+    s.Parent = inst
+    return s
+end
+
+local function firstNumber(str)
+    if not str then return nil end
+    local n = tostring(str):match("%d+")
+    return n and tonumber(n) or nil
+end
+
+---------------------------------------------------------------------------
+-- SAO CHÉP HUMANOIDDESCRIPTION AN TOÀN
+---------------------------------------------------------------------------
+local DESC_PROPS = {
+    "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg",
+    "Shirt", "Pants", "GraphicTShirt", "Face",
+    "HatAccessory", "HairAccessory", "FaceAccessory", "NeckAccessory",
+    "ShouldersAccessory", "FrontAccessory", "BackAccessory", "WaistAccessory",
+    "HeightScale", "WidthScale", "HeadScale", "DepthScale", "ProportionScale", "BodyTypeScale",
+    "HeadColor", "TorsoColor", "LeftArmColor", "RightArmColor", "LeftLegColor", "RightLegColor",
+    "HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3", "LeftLegColor3", "RightLegColor3",
+    "IdleAnimation", "WalkAnimation", "RunAnimation", "JumpAnimation", "FallAnimation",
+    "ClimbAnimation", "SwimAnimation", "MoodAnimation"
+}
+
+local function cloneDesc(desc)
+    if not desc then return nil end
+    local copy = Instance.new("HumanoidDescription")
+    for _, prop in ipairs(DESC_PROPS) do
+        local ok, val = pcall(function() return desc[prop] end)
+        if ok and val ~= nil then
+            pcall(function() copy[prop] = val end)
+        end
+    end
+    return copy
+end
+
+local function descLooksValid(desc)
+    if not desc or not desc:IsA("HumanoidDescription") then return false end
+    local checks = {
+        desc.Shirt > 0, desc.Pants > 0, desc.GraphicTShirt > 0, desc.Face > 0,
+        desc.HatAccessory ~= "", desc.HairAccessory ~= "", desc.FaceAccessory ~= "",
+        desc.BackAccessory ~= "", desc.FrontAccessory ~= "", desc.NeckAccessory ~= "",
+        desc.ShouldersAccessory ~= "", desc.WaistAccessory ~= "",
+        desc.Head ~= "", desc.Torso ~= "", desc.LeftArm ~= "", desc.RightArm ~= "",
+        desc.LeftLeg ~= "", desc.RightLeg ~= "",
+        math.abs((desc.HeightScale or 1) - 1) > 0.001,
+        math.abs((desc.WidthScale or 1) - 1) > 0.001,
+        math.abs((desc.BodyTypeScale or 0)) > 0.001,
+    }
+    for _, v in ipairs(checks) do
+        if v then return true end
+    end
+    -- Nếu là desc lấy trực tiếp từ engine và có màu da khác trắng mặc định thì vẫn coi là hợp lệ
+    local ok, c3 = pcall(function() return desc.HeadColor3 end)
+    if ok and c3 and (math.abs(c3.R - 0.96) > 0.02 or math.abs(c3.G - 0.8) > 0.02) then
+        return true
+    end
+    return false
+end
+
+local function getDescFromUserId(userId, timeout)
+    local res = runWithTimeout(function()
+        return Players:GetHumanoidDescriptionFromUserId(userId)
+    end, timeout or 7)
+    if res and res:IsA("HumanoidDescription") then
+        return res
+    end
+    return nil
+end
+
+local function getDescFromOutfitId(outfitId, timeout)
+    if type(Players.GetHumanoidDescriptionFromOutfitId) ~= "function" then
+        return nil
+    end
+    local res = runWithTimeout(function()
+        return Players:GetHumanoidDescriptionFromOutfitId(outfitId)
+    end, timeout or 6)
+    if res and res:IsA("HumanoidDescription") then
+        return res
+    end
+    return nil
+end
+
+---------------------------------------------------------------------------
+-- DỰNG DESCRIPTION TỪ JSON (DỰ PHÒNG KHI ENGINE API LỖI)
+---------------------------------------------------------------------------
+local function brickFromValue(val)
+    if val == nil then return nil end
+    if typeof(val) == "number" then
+        local ok, bc = pcall(function() return BrickColor.new(val) end)
+        if ok and bc then return bc end
+    elseif type(val) == "string" then
+        local num = tonumber(val)
+        if num then
+            local ok, bc = pcall(function() return BrickColor.new(num) end)
+            if ok and bc then return bc end
+        end
+        local hex = val:gsub("#", "")
+        if #hex >= 6 then
+            local r = tonumber(hex:sub(1, 2), 16)
+            local g = tonumber(hex:sub(3, 4), 16)
+            local b = tonumber(hex:sub(5, 6), 16)
+            if r and g and b then
+                return BrickColor.new(Color3.fromRGB(r, g, b))
+            end
+        end
+    end
+    return nil
+end
+
+local function setBodyColorProp(desc, brickProp, colorProp, val)
+    local bc = brickFromValue(val)
+    if bc then
+        pcall(function() desc[brickProp] = bc end)
+        pcall(function() desc[colorProp] = bc.Color end)
+    end
+end
+
+local State = {
+    selectedUserId = nil,
+    selectedUsername = nil,
+    selectedDisplayName = nil,
+    currentDesc = nil,
+    currentBundleIds = {},
+    currentModel = nil,
+    selectedOutfitId = "profile",
+    selectedOutfitName = "Hồ sơ",
+    outfits = {},
+    outfitCards = {},
+    cameraYaw = 25,
+    cameraPitch = 5,
+    cameraDistance = 6.5,
+    dragging = false,
+    lastInput = Vector2.zero,
+    favorites = {},
+    timeline = {},
+    timelineIndex = 0,
+    itemsVisible = false,
+    isLocked = false,
+    lockedDesc = nil,
+    applying = false,
+    bundleCache = {},
+    assetTypeCache = {},
+    renderToken = 0,
+}
+
+local function getBundleDetails(bundleId)
+    bundleId = tonumber(bundleId)
+    if not bundleId or bundleId <= 0 then return nil end
+    if State.bundleCache[bundleId] ~= nil then
+        return State.bundleCache[bundleId] or nil
+    end
+    State.bundleCache[bundleId] = false
+    local data = httpGetJson("https://catalog.roblox.com/v1/bundles/details?bundleIds=" .. tostring(bundleId), 3)
+    local result = nil
+    if type(data) == "table" then
+        if type(data.data) == "table" and data.data[1] then
+            result = data.data[1]
+        elseif data.id then
+            result = data
+        end
+    end
+    State.bundleCache[bundleId] = result or false
+    return result
+end
+
+local function prefetchAssetTypes(assetIds)
+    local missing = {}
+    for _, id in ipairs(assetIds) do
+        if not State.assetTypeCache[id] then
+            table.insert(missing, id)
+        end
+    end
+    if #missing == 0 then return end
+    local remaining = #missing
+    for _, id in ipairs(missing) do
+        task.spawn(function()
+            local data = httpGetJson("https://economy.roblox.com/v2/assets/" .. tostring(id) .. "/details", 2)
+            local t = 0
+            if type(data) == "table" then
+                t = tonumber(data.AssetTypeId or data.assetTypeId or 0) or 0
+            end
+            State.assetTypeCache[id] = t
+            remaining -= 1
+        end)
+    end
+    local t0 = os.clock()
+    while remaining > 0 and (os.clock() - t0) < 3 do
+        task.wait(0.05)
+    end
+end
+
+local function buildDescFromJson(json, fallbackDesc)
+    if not json then return cloneDesc(fallbackDesc), {} end
+
+    local desc = Instance.new("HumanoidDescription")
+    local bundleIds = {}
+    local visitedAssets = {}
+    local visitedBundles = {}
+    local pendingAssetIds = {}
+
+    local bodyLists = { Head = {}, Torso = {}, LeftArm = {}, RightArm = {}, LeftLeg = {}, RightLeg = {} }
+    local accLists = {
+        HatAccessory = {}, HairAccessory = {}, FaceAccessory = {}, NeckAccessory = {},
+        ShouldersAccessory = {}, FrontAccessory = {}, BackAccessory = {}, WaistAccessory = {}
+    }
+
+    local function addUnique(list, val)
+        local s = tostring(val)
+        for _, v in ipairs(list) do
+            if v == s then return end
+        end
+        table.insert(list, s)
+    end
+
+    local processAsset
+
+    local function processBundle(bundleId)
+        bundleId = tonumber(bundleId)
+        if not bundleId or visitedBundles[bundleId] then return end
+        visitedBundles[bundleId] = true
+        table.insert(bundleIds, bundleId)
+        local b = getBundleDetails(bundleId)
+        if not b then return end
+        local items = b.items or b.Items or {}
+        for _, item in ipairs(items) do
+            if type(item) == "table" then
+                local itemId = tonumber(item.id or item.Id)
+                local itemType = tostring(item.type or item.Type or "Asset")
+                if itemId and (itemType == "Asset" or itemType == "1") then
+                    local at = 0
+                    if type(item.assetType) == "table" then
+                        at = tonumber(item.assetType.id or item.assetType.Id or 0) or 0
+                    end
+                    processAsset({
+                        id = itemId,
+                        currentVersionId = item.currentVersionId or itemId,
+                        name = item.name or "",
+                        assetType = { id = at, name = item.name or "" },
+                    })
+                end
+            end
+        end
+    end
+
+    processAsset = function(asset)
+        if type(asset) ~= "table" then return end
+        local id = tonumber(asset.id or asset.assetId or 0)
+        if not id or id <= 0 then return end
+        local versionId = tonumber(asset.currentVersionId or id) or id
+        local key = tostring(versionId)
+        if visitedAssets[key] then return end
+        visitedAssets[key] = true
+
+        local typeId = 0
+        if type(asset.assetType) == "table" then
+            typeId = tonumber(asset.assetType.id or asset.assetType.Id or 0) or 0
+        elseif asset.AssetTypeId then
+            typeId = tonumber(asset.AssetTypeId) or 0
+        end
+        if typeId == 0 then
+            typeId = State.assetTypeCache[id] or 0
+            if typeId == 0 then
+                table.insert(pendingAssetIds, id)
+            end
+        end
+
+        if typeId == 2 then desc.GraphicTShirt = versionId
+        elseif typeId == 11 then desc.Shirt = versionId
+        elseif typeId == 12 then desc.Pants = versionId
+        elseif typeId == 18 then desc.Face = versionId
+        elseif typeId == 17 or typeId == 79 then addUnique(bodyLists.Head, versionId)
+        elseif typeId == 27 then addUnique(bodyLists.Torso, versionId)
+        elseif typeId == 28 then addUnique(bodyLists.LeftArm, versionId)
+        elseif typeId == 29 then addUnique(bodyLists.RightArm, versionId)
+        elseif typeId == 30 then addUnique(bodyLists.LeftLeg, versionId)
+        elseif typeId == 31 then addUnique(bodyLists.RightLeg, versionId)
+        elseif typeId == 8 then addUnique(accLists.HatAccessory, versionId)
+        elseif typeId == 41 then addUnique(accLists.HairAccessory, versionId)
+        elseif typeId == 42 or typeId == 76 or typeId == 77 or typeId == 78 then addUnique(accLists.FaceAccessory, versionId)
+        elseif typeId == 43 then addUnique(accLists.NeckAccessory, versionId)
+        elseif typeId == 44 then addUnique(accLists.ShouldersAccessory, versionId)
+        elseif typeId == 45 or typeId == 64 or typeId == 65 or typeId == 67 or typeId == 68 then addUnique(accLists.FrontAccessory, versionId)
+        elseif typeId == 46 then addUnique(accLists.BackAccessory, versionId)
+        elseif typeId == 47 or typeId == 66 or typeId == 69 or typeId == 70 or typeId == 71 or typeId == 72 then addUnique(accLists.WaistAccessory, versionId)
+        elseif typeId == 24 or typeId == 61 then
+            local lname = string.lower(tostring(asset.name or ""))
+            if lname:find("idle") then desc.IdleAnimation = versionId
+            elseif lname:find("walk") then desc.WalkAnimation = versionId
+            elseif lname:find("run") then desc.RunAnimation = versionId
+            elseif lname:find("jump") then desc.JumpAnimation = versionId
+            elseif lname:find("fall") then desc.FallAnimation = versionId
+            elseif lname:find("climb") then desc.ClimbAnimation = versionId
+            elseif lname:find("swim") then desc.SwimAnimation = versionId
+            elseif lname:find("mood") then desc.MoodAnimation = versionId
+            end
+        end
+    end
+
+    if type(json.assets) == "table" then
+        for _, asset in ipairs(json.assets) do
+            processAsset(asset)
+        end
+    end
+    if type(json.bundles) == "table" then
+        for _, b in ipairs(json.bundles) do
+            local bid = tonumber(type(b) == "table" and (b.id or b.Id) or b)
+            if bid then
+                task.spawn(function()
+                    processBundle(bid)
+                end)
+            end
+        end
+    end
+
+    if #pendingAssetIds > 0 then
+        prefetchAssetTypes(pendingAssetIds)
+        -- Thử gán lại các asset thiếu type sau khi prefetch (nếu cần)
+    end
+
+    local bc = json.bodyColors or json.BodyColors or {}
+    setBodyColorProp(desc, "HeadColor", "HeadColor3", bc.headColor or bc.headColor3 or bc.HeadColor or bc.HeadColor3)
+    setBodyColorProp(desc, "TorsoColor", "TorsoColor3", bc.torsoColor or bc.torsoColor3 or bc.TorsoColor or bc.TorsoColor3)
+    setBodyColorProp(desc, "LeftArmColor", "LeftArmColor3", bc.leftArmColor or bc.leftArmColor3 or bc.LeftArmColor or bc.LeftArmColor3)
+    setBodyColorProp(desc, "RightArmColor", "RightArmColor3", bc.rightArmColor or bc.rightArmColor3 or bc.RightArmColor or bc.RightArmColor3)
+    setBodyColorProp(desc, "LeftLegColor", "LeftLegColor3", bc.leftLegColor or bc.leftLegColor3 or bc.LeftLegColor or bc.LeftLegColor3)
+    setBodyColorProp(desc, "RightLegColor", "RightLegColor3", bc.rightLegColor or bc.rightLegColor3 or bc.RightLegColor or bc.RightLegColor3)
+
+    local sc = json.scales or json.bodyScales or json.Scales or {}
+    if sc.height then desc.HeightScale = tonumber(sc.height) or desc.HeightScale end
+    if sc.width then desc.WidthScale = tonumber(sc.width) or desc.WidthScale end
+    if sc.head then desc.HeadScale = tonumber(sc.head) or desc.HeadScale end
+    if sc.depth then desc.DepthScale = tonumber(sc.depth) or desc.DepthScale end
+    if sc.proportion then desc.ProportionScale = tonumber(sc.proportion) or desc.ProportionScale end
+    if sc.bodyType then desc.BodyTypeScale = tonumber(sc.bodyType) or desc.BodyTypeScale end
+
+    for prop, list in pairs(bodyLists) do
+        if #list > 0 then
+            pcall(function() desc[prop] = table.concat(list, ",") end)
+        end
+    end
+    for prop, list in pairs(accLists) do
+        if #list > 0 then
+            pcall(function() desc[prop] = table.concat(list, ",") end)
+        end
+    end
+
+    if fallbackDesc then
+        for _, prop in ipairs(DESC_PROPS) do
+            local curOk, curVal = pcall(function() return desc[prop] end)
+            local fbOk, fbVal = pcall(function() return fallbackDesc[prop] end)
+            if curOk and fbOk and (curVal == nil or curVal == "" or curVal == 0) then
+                if fbVal ~= nil and fbVal ~= "" and fbVal ~= 0 then
+                    pcall(function() desc[prop] = fbVal end)
+                end
+            end
+        end
+    end
+
+    return desc, bundleIds
+end
+
+---------------------------------------------------------------------------
+-- GIAO DIỆN
+---------------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "BrookhavenAvatarCopier"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = PlayerGui
+
+local reopenBtn = Instance.new("TextButton")
+reopenBtn.Size = UDim2.new(0, 86, 0, 38)
+reopenBtn.Position = UDim2.new(0, 12, 0.5, -19)
+reopenBtn.BackgroundColor3 = Color3.fromRGB(45, 35, 80)
+reopenBtn.Text = "👤 MỞ"
+reopenBtn.TextSize = 12
+reopenBtn.Font = Enum.Font.GothamBold
+reopenBtn.TextColor3 = Color3.fromRGB(230, 220, 255)
+reopenBtn.Visible = false
+reopenBtn.Parent = gui
+applyCorner(reopenBtn, 10)
+applyStroke(reopenBtn, Color3.fromRGB(140, 110, 230), 1.5, 0.1)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+mainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+mainFrame.Size = UDim2.new(0, 580, 0, 410)
+mainFrame.BackgroundColor3 = Color3.fromRGB(19, 17, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = gui
+applyCorner(mainFrame, 15)
+applyStroke(mainFrame, Color3.fromRGB(68, 56, 110), 1.2, 0.2)
+
+local uiScale = Instance.new("UIScale")
+uiScale.Parent = mainFrame
+
+local dragArea = Instance.new("Frame")
+dragArea.Size = UDim2.new(1, 0, 0, 46)
+dragArea.BackgroundTransparency = 1
+dragArea.Parent = mainFrame
+
+local draggingWin, startPos, startInput = false, nil, nil
+dragArea.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingWin = true
+        startPos = mainFrame.Position
+        startInput = input.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                draggingWin = false
+            end
+        end)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if draggingWin and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - startInput
+        mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+local menuIcon = Instance.new("TextButton")
+menuIcon.Size = UDim2.new(0, 30, 0, 30)
+menuIcon.Position = UDim2.new(0, 12, 0, 8)
+menuIcon.BackgroundColor3 = Color3.fromRGB(30, 26, 44)
+menuIcon.Text = "☰"
+menuIcon.TextColor3 = Color3.fromRGB(185, 175, 220)
+menuIcon.TextSize = 14
+menuIcon.Font = Enum.Font.GothamBold
+menuIcon.Parent = mainFrame
+applyCorner(menuIcon, 8)
+
+local userBadge = Instance.new("Frame")
+userBadge.Size = UDim2.new(0, 30, 0, 30)
+userBadge.Position = UDim2.new(0, 48, 0, 8)
+userBadge.BackgroundColor3 = Color3.fromRGB(76, 56, 138)
+userBadge.Parent = mainFrame
+applyCorner(userBadge, 8)
+
+local userBadgeIcon = Instance.new("TextLabel")
+userBadgeIcon.Size = UDim2.new(1, 0, 1, 0)
+userBadgeIcon.BackgroundTransparency = 1
+userBadgeIcon.Text = "👤"
+userBadgeIcon.TextSize = 14
+userBadgeIcon.TextColor3 = Color3.fromRGB(230, 220, 255)
+userBadgeIcon.Parent = userBadge
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Position = UDim2.new(0, 86, 0, 5)
+titleLbl.Size = UDim2.new(0, 220, 0, 17)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "Sao chép Avatar"
+titleLbl.TextColor3 = Color3.fromRGB(245, 242, 255)
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 13
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = mainFrame
+
+local subTitleLbl = Instance.new("TextLabel")
+subTitleLbl.Position = UDim2.new(0, 86, 0, 21)
+subTitleLbl.Size = UDim2.new(0, 260, 0, 15)
+subTitleLbl.BackgroundTransparency = 1
+subTitleLbl.Text = "Tìm, xem trước và tải qua khu chỉnh sửa Avatar Brookhaven"
+subTitleLbl.TextColor3 = Color3.fromRGB(145, 138, 175)
+subTitleLbl.Font = Enum.Font.Gotham
+subTitleLbl.TextSize = 9
+subTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+subTitleLbl.Parent = mainFrame
+
+local topBtns = Instance.new("Frame")
+topBtns.Position = UDim2.new(1, -140, 0, 8)
+topBtns.Size = UDim2.new(0, 128, 0, 30)
+topBtns.BackgroundTransparency = 1
+topBtns.Parent = mainFrame
+
+local searchBox
+
+local function makeTopBtn(txt, x, cb)
+    local b = Instance.new("TextButton")
+    b.Position = UDim2.new(0, x, 0, 0)
+    b.Size = UDim2.new(0, 29, 0, 29)
+    b.BackgroundColor3 = Color3.fromRGB(29, 25, 43)
+    b.Text = txt
+    b.TextColor3 = Color3.fromRGB(195, 188, 225)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.Parent = topBtns
+    applyCorner(b, 8)
+    b.MouseButton1Click:Connect(cb)
+end
+
+makeTopBtn("🔍", 0, function() if searchBox then searchBox:CaptureFocus() end end)
+makeTopBtn("—", 33, function() mainFrame.Visible = false; reopenBtn.Visible = true end)
+makeTopBtn("⛶", 66, function()
+    if mainFrame.Size.X.Offset < 620 then
+        mainFrame.Size = UDim2.new(0, 640, 0, 440)
+    else
+        mainFrame.Size = UDim2.new(0, 580, 0, 410)
+    end
+end)
+makeTopBtn("✕", 99, function() gui:Destroy() end)
+
+reopenBtn.MouseButton1Click:Connect(function()
+    mainFrame.Visible = true
+    reopenBtn.Visible = false
+end)
+
+local searchBar = Instance.new("Frame")
+searchBar.Position = UDim2.new(0, 12, 0, 46)
+searchBar.Size = UDim2.new(1, -24, 0, 34)
+searchBar.BackgroundColor3 = Color3.fromRGB(26, 23, 38)
+searchBar.Parent = mainFrame
+applyCorner(searchBar, 10)
+applyStroke(searchBar, Color3.fromRGB(68, 58, 105), 1, 0.3)
+
+local searchIcon = Instance.new("TextLabel")
+searchIcon.Size = UDim2.new(0, 30, 1, 0)
+searchIcon.BackgroundTransparency = 1
+searchIcon.Text = "🔍"
+searchIcon.TextSize = 12
+searchIcon.TextColor3 = Color3.fromRGB(165, 158, 198)
+searchIcon.Parent = searchBar
+
+searchBox = Instance.new("TextBox")
+searchBox.Position = UDim2.new(0, 32, 0, 0)
+searchBox.Size = UDim2.new(1, -72, 1, 0)
+searchBox.BackgroundTransparency = 1
+searchBox.PlaceholderText = "Username / ID / outfit:123 / bundle:123"
+searchBox.PlaceholderColor3 = Color3.fromRGB(120, 114, 150)
+searchBox.Text = ""
+searchBox.TextColor3 = Color3.fromRGB(245, 242, 255)
+searchBox.Font = Enum.Font.Gotham
+searchBox.TextSize = 11
+searchBox.TextXAlignment = Enum.TextXAlignment.Left
+searchBox.ClearTextOnFocus = false
+searchBox.Parent = searchBar
+
+local searchGoBtn = Instance.new("TextButton")
+searchGoBtn.Position = UDim2.new(1, -30, 0, 3)
+searchGoBtn.Size = UDim2.new(0, 28, 0, 28)
+searchGoBtn.BackgroundColor3 = Color3.fromRGB(78, 58, 145)
+searchGoBtn.Text = "→"
+searchGoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+searchGoBtn.Font = Enum.Font.GothamBold
+searchGoBtn.TextSize = 14
+searchGoBtn.Parent = searchBar
+applyCorner(searchGoBtn, 8)
+
+---------------------------------------------------------------------------
+-- XEM TRƯỚC 3D
+---------------------------------------------------------------------------
+local previewPanel = Instance.new("Frame")
+previewPanel.Position = UDim2.new(0, 12, 0, 86)
+previewPanel.Size = UDim2.new(0.47, -2, 0, 148)
+previewPanel.BackgroundColor3 = Color3.fromRGB(14, 13, 21)
+previewPanel.Parent = mainFrame
+applyCorner(previewPanel, 12)
+applyStroke(previewPanel, Color3.fromRGB(52, 44, 82), 1, 0.35)
+
+local previewTitle = Instance.new("TextLabel")
+previewTitle.Position = UDim2.new(0, 10, 0, 4)
+previewTitle.Size = UDim2.new(0, 140, 0, 15)
+previewTitle.BackgroundTransparency = 1
+previewTitle.Text = "XEM TRƯỚC 3D"
+previewTitle.TextColor3 = Color3.fromRGB(150, 142, 188)
+previewTitle.Font = Enum.Font.GothamBold
+previewTitle.TextSize = 9
+previewTitle.TextXAlignment = Enum.TextXAlignment.Left
+previewTitle.Parent = previewPanel
+
+local viewport = Instance.new("ViewportFrame")
+viewport.Position = UDim2.new(0, 7, 0, 20)
+viewport.Size = UDim2.new(1, -14, 1, -54)
+viewport.BackgroundColor3 = Color3.fromRGB(18, 16, 28)
+viewport.BorderSizePixel = 0
+viewport.Ambient = Color3.fromRGB(190, 185, 210)
+viewport.LightColor = Color3.fromRGB(255, 250, 240)
+viewport.LightDirection = Vector3.new(-0.4, -0.8, -0.6)
+viewport.Parent = previewPanel
+applyCorner(viewport, 9)
+
+local vpPlaceholder = Instance.new("TextLabel")
+vpPlaceholder.Size = UDim2.new(1, -14, 1, -14)
+vpPlaceholder.Position = UDim2.new(0, 7, 0, 7)
+vpPlaceholder.BackgroundTransparency = 1
+vpPlaceholder.Text = "👤\n\nNhập username/ID rồi bấm →\nđể xem trước avatar + bundle."
+vpPlaceholder.TextColor3 = Color3.fromRGB(130, 124, 165)
+vpPlaceholder.Font = Enum.Font.Gotham
+vpPlaceholder.TextSize = 9
+vpPlaceholder.TextWrapped = true
+vpPlaceholder.Parent = viewport
+
+local worldModel = Instance.new("WorldModel")
+worldModel.Parent = viewport
+
+local vpCamera = Instance.new("Camera")
+vpCamera.FieldOfView = 36
+vpCamera.Parent = viewport
+viewport.CurrentCamera = vpCamera
+
+local minusBtn = Instance.new("TextButton")
+minusBtn.Position = UDim2.new(0, 7, 1, -26)
+minusBtn.Size = UDim2.new(0, 24, 0, 20)
+minusBtn.BackgroundColor3 = Color3.fromRGB(28, 24, 42)
+minusBtn.Text = "−"
+minusBtn.TextColor3 = Color3.fromRGB(220, 210, 255)
+minusBtn.Font = Enum.Font.GothamBold
+minusBtn.TextSize = 12
+minusBtn.Parent = previewPanel
+applyCorner(minusBtn, 6)
+
+local plusBtn = Instance.new("TextButton")
+plusBtn.Position = UDim2.new(0, 34, 1, -26)
+plusBtn.Size = UDim2.new(0, 24, 0, 20)
+plusBtn.BackgroundColor3 = Color3.fromRGB(28, 24, 42)
+plusBtn.Text = "+"
+plusBtn.TextColor3 = Color3.fromRGB(220, 210, 255)
+plusBtn.Font = Enum.Font.GothamBold
+plusBtn.TextSize = 12
+plusBtn.Parent = previewPanel
+applyCorner(plusBtn, 6)
+
+local rotateHint = Instance.new("TextLabel")
+rotateHint.Position = UDim2.new(0, 61, 1, -26)
+rotateHint.Size = UDim2.new(0, 68, 0, 20)
+rotateHint.BackgroundColor3 = Color3.fromRGB(25, 22, 37)
+rotateHint.Text = "🔄 Xoay"
+rotateHint.TextColor3 = Color3.fromRGB(160, 152, 192)
+rotateHint.Font = Enum.Font.Gotham
+rotateHint.TextSize = 8
+rotateHint.Parent = previewPanel
+applyCorner(rotateHint, 6)
+
+local itemsBtn = Instance.new("TextButton")
+itemsBtn.Position = UDim2.new(1, -60, 1, -26)
+itemsBtn.Size = UDim2.new(0, 53, 0, 20)
+itemsBtn.BackgroundColor3 = Color3.fromRGB(34, 28, 52)
+itemsBtn.Text = "👕 Đồ"
+itemsBtn.TextColor3 = Color3.fromRGB(215, 205, 250)
+itemsBtn.Font = Enum.Font.GothamBold
+itemsBtn.TextSize = 8
+itemsBtn.Parent = previewPanel
+applyCorner(itemsBtn, 6)
+
+local itemsPopup = Instance.new("Frame")
+itemsPopup.Position = UDim2.new(0.47, -2, 0, 96)
+itemsPopup.Size = UDim2.new(0, 200, 0, 160)
+itemsPopup.BackgroundColor3 = Color3.fromRGB(24, 21, 35)
+itemsPopup.Visible = false
+itemsPopup.ZIndex = 10
+itemsPopup.Parent = mainFrame
+applyCorner(itemsPopup, 10)
+applyStroke(itemsPopup, Color3.fromRGB(96, 76, 160), 1.2, 0.2)
+
+local itemsHeader = Instance.new("TextLabel")
+itemsHeader.Size = UDim2.new(1, -14, 0, 22)
+itemsHeader.Position = UDim2.new(0, 7, 0, 3)
+itemsHeader.BackgroundTransparency = 1
+itemsHeader.Text = "Món đồ + Bundle đang chọn"
+itemsHeader.TextColor3 = Color3.fromRGB(235, 225, 255)
+itemsHeader.Font = Enum.Font.GothamBold
+itemsHeader.TextSize = 9
+itemsHeader.TextXAlignment = Enum.TextXAlignment.Left
+itemsHeader.ZIndex = 11
+itemsHeader.Parent = itemsPopup
+
+local itemsList = Instance.new("TextLabel")
+itemsList.Size = UDim2.new(1, -14, 1, -28)
+itemsList.Position = UDim2.new(0, 7, 0, 25)
+itemsList.BackgroundTransparency = 1
+itemsList.Text = "Chưa chọn avatar."
+itemsList.TextColor3 = Color3.fromRGB(175, 168, 205)
+itemsList.Font = Enum.Font.Gotham
+itemsList.TextSize = 8
+itemsList.TextWrapped = true
+itemsList.TextYAlignment = Enum.TextYAlignment.Top
+itemsList.TextXAlignment = Enum.TextXAlignment.Left
+itemsList.ZIndex = 11
+itemsList.Parent = itemsPopup
+
+itemsBtn.MouseButton1Click:Connect(function()
+    State.itemsVisible = not State.itemsVisible
+    itemsPopup.Visible = State.itemsVisible
+end)
+
+---------------------------------------------------------------------------
+-- HỒ SƠ
+---------------------------------------------------------------------------
+local profilePanel = Instance.new("Frame")
+profilePanel.Position = UDim2.new(0.53, 2, 0, 86)
+profilePanel.Size = UDim2.new(0.47, -14, 0, 148)
+profilePanel.BackgroundColor3 = Color3.fromRGB(23, 20, 35)
+profilePanel.Parent = mainFrame
+applyCorner(profilePanel, 12)
+applyStroke(profilePanel, Color3.fromRGB(62, 52, 98), 1, 0.35)
+
+local avatarThumb = Instance.new("ImageLabel")
+avatarThumb.Position = UDim2.new(0, 9, 0, 9)
+avatarThumb.Size = UDim2.new(0, 36, 0, 36)
+avatarThumb.BackgroundColor3 = Color3.fromRGB(16, 14, 24)
+avatarThumb.Image = ""
+avatarThumb.ScaleType = Enum.ScaleType.Fit
+avatarThumb.Parent = profilePanel
+applyCorner(avatarThumb, 9)
+applyStroke(avatarThumb, Color3.fromRGB(78, 64, 128), 1, 0.3)
+
+local profileTag = Instance.new("TextLabel")
+profileTag.Position = UDim2.new(0, 52, 0, 9)
+profileTag.Size = UDim2.new(1, -58, 0, 13)
+profileTag.BackgroundTransparency = 1
+profileTag.Text = "HỒ SƠ ROBLOX"
+profileTag.TextColor3 = Color3.fromRGB(155, 146, 198)
+profileTag.Font = Enum.Font.GothamBold
+profileTag.TextSize = 8
+profileTag.TextXAlignment = Enum.TextXAlignment.Left
+profileTag.Parent = profilePanel
+
+local profileName = Instance.new("TextLabel")
+profileName.Position = UDim2.new(0, 9, 0, 47)
+profileName.Size = UDim2.new(1, -18, 0, 16)
+profileName.BackgroundTransparency = 1
+profileName.Text = "Chưa chọn hồ sơ nào"
+profileName.TextColor3 = Color3.fromRGB(248, 245, 255)
+profileName.Font = Enum.Font.GothamBold
+profileName.TextSize = 11
+profileName.TextXAlignment = Enum.TextXAlignment.Left
+profileName.Parent = profilePanel
+
+local profileSub = Instance.new("TextLabel")
+profileSub.Position = UDim2.new(0, 9, 0, 63)
+profileSub.Size = UDim2.new(1, -18, 0, 28)
+profileSub.BackgroundTransparency = 1
+profileSub.Text = "Tìm theo tên hoặc ID.\nChọn bộ bên dưới để xem trước."
+profileSub.TextColor3 = Color3.fromRGB(148, 140, 182)
+profileSub.Font = Enum.Font.Gotham
+profileSub.TextSize = 8
+profileSub.TextWrapped = true
+profileSub.TextXAlignment = Enum.TextXAlignment.Left
+profileSub.TextYAlignment = Enum.TextYAlignment.Top
+profileSub.Parent = profilePanel
+
+local applyBtn = Instance.new("TextButton")
+applyBtn.Position = UDim2.new(0, 9, 0, 92)
+applyBtn.Size = UDim2.new(1, -18, 0, 25)
+applyBtn.BackgroundColor3 = Color3.fromRGB(95, 76, 165)
+applyBtn.Text = "✓ Tải qua khu chỉnh sửa Brookhaven"
+applyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+applyBtn.Font = Enum.Font.GothamBold
+applyBtn.TextSize = 9
+applyBtn.Parent = profilePanel
+applyCorner(applyBtn, 8)
+
+local favBtn = Instance.new("TextButton")
+favBtn.Position = UDim2.new(0, 9, 1, -25)
+favBtn.Size = UDim2.new(0.58, -10, 0, 19)
+favBtn.BackgroundColor3 = Color3.fromRGB(31, 27, 46)
+favBtn.Text = "☆ Yêu thích"
+favBtn.TextColor3 = Color3.fromRGB(198, 190, 230)
+favBtn.Font = Enum.Font.Gotham
+favBtn.TextSize = 8
+favBtn.Parent = profilePanel
+applyCorner(favBtn, 6)
+
+local infoBtn = Instance.new("TextButton")
+infoBtn.Position = UDim2.new(0.58, 0, 1, -25)
+infoBtn.Size = UDim2.new(0.42, -7, 0, 19)
+infoBtn.BackgroundColor3 = Color3.fromRGB(31, 27, 46)
+infoBtn.Text = "👤 ID"
+infoBtn.TextColor3 = Color3.fromRGB(198, 190, 230)
+infoBtn.Font = Enum.Font.Gotham
+infoBtn.TextSize = 8
+infoBtn.Parent = profilePanel
+applyCorner(infoBtn, 6)
+
+---------------------------------------------------------------------------
+-- KHO TRANG PHỤC (OUTFITS)
+---------------------------------------------------------------------------
+local outfitsPanel = Instance.new("Frame")
+outfitsPanel.Position = UDim2.new(0, 12, 0, 238)
+outfitsPanel.Size = UDim2.new(1, -24, 0, 106)
+outfitsPanel.BackgroundColor3 = Color3.fromRGB(19, 17, 28)
+outfitsPanel.Parent = mainFrame
+applyCorner(outfitsPanel, 12)
+applyStroke(outfitsPanel, Color3.fromRGB(58, 49, 92), 1, 0.35)
+
+local outfitsTitle = Instance.new("TextLabel")
+outfitsTitle.Position = UDim2.new(0, 9, 0, 4)
+outfitsTitle.Size = UDim2.new(0, 140, 0, 15)
+outfitsTitle.BackgroundTransparency = 1
+outfitsTitle.Text = "▦ Trang phục"
+outfitsTitle.TextColor3 = Color3.fromRGB(235, 228, 255)
+outfitsTitle.Font = Enum.Font.GothamBold
+outfitsTitle.TextSize = 10
+outfitsTitle.TextXAlignment = Enum.TextXAlignment.Left
+outfitsTitle.Parent = outfitsPanel
+
+local outfitsCountLbl = Instance.new("TextLabel")
+outfitsCountLbl.Position = UDim2.new(1, -320, 0, 4)
+outfitsCountLbl.Size = UDim2.new(0, 310, 0, 15)
+outfitsCountLbl.BackgroundTransparency = 1
+outfitsCountLbl.Text = "Chưa tải · nhập username để lấy kho trang phục"
+outfitsCountLbl.TextColor3 = Color3.fromRGB(150, 142, 188)
+outfitsCountLbl.Font = Enum.Font.Gotham
+outfitsCountLbl.TextSize = 8
+outfitsCountLbl.TextXAlignment = Enum.TextXAlignment.Right
+outfitsCountLbl.Parent = outfitsPanel
+
+local outfitsScroll = Instance.new("ScrollingFrame")
+outfitsScroll.Position = UDim2.new(0, 6, 0, 21)
+outfitsScroll.Size = UDim2.new(1, -12, 1, -26)
+outfitsScroll.BackgroundTransparency = 1
+outfitsScroll.BorderSizePixel = 0
+outfitsScroll.ScrollBarThickness = 3
+outfitsScroll.ScrollBarImageColor3 = Color3.fromRGB(140, 110, 230)
+outfitsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+outfitsScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+outfitsScroll.ScrollingDirection = Enum.ScrollingDirection.X
+outfitsScroll.Parent = outfitsPanel
+
+local outfitsLayout = Instance.new("UIListLayout")
+outfitsLayout.FillDirection = Enum.FillDirection.Horizontal
+outfitsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+outfitsLayout.Padding = UDim.new(0, 6)
+outfitsLayout.Parent = outfitsScroll
+
+local outfitsEmptyLbl = Instance.new("TextLabel")
+outfitsEmptyLbl.Size = UDim2.new(1, -14, 1, -6)
+outfitsEmptyLbl.Position = UDim2.new(0, 7, 0, 3)
+outfitsEmptyLbl.BackgroundTransparency = 1
+outfitsEmptyLbl.Text = "Nhập username rồi bấm → để tải toàn bộ trang phục của người chơi đó."
+outfitsEmptyLbl.TextColor3 = Color3.fromRGB(135, 128, 170)
+outfitsEmptyLbl.Font = Enum.Font.Gotham
+outfitsEmptyLbl.TextSize = 8
+outfitsEmptyLbl.TextWrapped = true
+outfitsEmptyLbl.Parent = outfitsScroll
+
+---------------------------------------------------------------------------
+-- DÒNG THỜI GIAN + KHÓA
+---------------------------------------------------------------------------
+local timelinePanel = Instance.new("Frame")
+timelinePanel.Position = UDim2.new(0, 12, 0, 352)
+timelinePanel.Size = UDim2.new(1, -24, 0, 46)
+timelinePanel.BackgroundColor3 = Color3.fromRGB(17, 15, 25)
+timelinePanel.Parent = mainFrame
+applyCorner(timelinePanel, 11)
+applyStroke(timelinePanel, Color3.fromRGB(52, 44, 82), 1, 0.35)
+
+local slotThumb = Instance.new("Frame")
+slotThumb.Position = UDim2.new(0, 8, 0, 7)
+slotThumb.Size = UDim2.new(0, 30, 0, 30)
+slotThumb.BackgroundColor3 = Color3.fromRGB(28, 24, 42)
+slotThumb.Parent = timelinePanel
+applyCorner(slotThumb, 7)
+applyStroke(slotThumb, Color3.fromRGB(120, 98, 200), 1.2, 0.2)
+
+local slotImg = Instance.new("ImageLabel")
+slotImg.Size = UDim2.new(1, -4, 1, -4)
+slotImg.Position = UDim2.new(0, 2, 0, 2)
+slotImg.BackgroundTransparency = 1
+slotImg.ScaleType = Enum.ScaleType.Fit
+slotImg.Image = ""
+slotImg.Parent = slotThumb
+applyCorner(slotImg, 6)
+
+local tlTitle = Instance.new("TextLabel")
+tlTitle.Position = UDim2.new(0, 44, 0, 5)
+tlTitle.Size = UDim2.new(0, 140, 0, 13)
+tlTitle.BackgroundTransparency = 1
+tlTitle.Text = "🕘 Dòng thời gian"
+tlTitle.TextColor3 = Color3.fromRGB(215, 208, 245)
+tlTitle.Font = Enum.Font.GothamBold
+tlTitle.TextSize = 8
+tlTitle.TextXAlignment = Enum.TextXAlignment.Left
+tlTitle.Parent = timelinePanel
+
+local tlStatus = Instance.new("TextLabel")
+tlStatus.Position = UDim2.new(0, 44, 0, 19)
+tlStatus.Size = UDim2.new(0, 140, 0, 13)
+tlStatus.BackgroundTransparency = 1
+tlStatus.Text = "Chưa có thay đổi nào"
+tlStatus.TextColor3 = Color3.fromRGB(140, 133, 175)
+tlStatus.Font = Enum.Font.Gotham
+tlStatus.TextSize = 8
+tlStatus.TextXAlignment = Enum.TextXAlignment.Left
+tlStatus.Parent = timelinePanel
+
+local lockBtn = Instance.new("TextButton")
+lockBtn.Position = UDim2.new(1, -370, 0, 9)
+lockBtn.Size = UDim2.new(0, 86, 0, 26)
+lockBtn.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
+lockBtn.Text = "🔓 Khóa: Tắt"
+lockBtn.TextColor3 = Color3.fromRGB(255, 220, 220)
+lockBtn.Font = Enum.Font.GothamBold
+lockBtn.TextSize = 8
+lockBtn.Parent = timelinePanel
+applyCorner(lockBtn, 7)
+
+local undoBtn = Instance.new("TextButton")
+undoBtn.Position = UDim2.new(1, -280, 0, 9)
+undoBtn.Size = UDim2.new(0, 84, 0, 26)
+undoBtn.BackgroundColor3 = Color3.fromRGB(28, 24, 42)
+undoBtn.Text = "↺ Hoàn tác"
+undoBtn.TextColor3 = Color3.fromRGB(190, 182, 225)
+undoBtn.Font = Enum.Font.Gotham
+undoBtn.TextSize = 8
+undoBtn.Parent = timelinePanel
+applyCorner(undoBtn, 7)
+
+local customizeBtn = Instance.new("TextButton")
+customizeBtn.Position = UDim2.new(1, -192, 0, 9)
+customizeBtn.Size = UDim2.new(0, 88, 0, 26)
+customizeBtn.BackgroundColor3 = Color3.fromRGB(142, 118, 224)
+customizeBtn.Text = "✎ Tùy chỉnh"
+customizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+customizeBtn.Font = Enum.Font.GothamBold
+customizeBtn.TextSize = 8
+customizeBtn.Parent = timelinePanel
+applyCorner(customizeBtn, 7)
+
+local restoreBtn = Instance.new("TextButton")
+restoreBtn.Position = UDim2.new(1, -100, 0, 9)
+restoreBtn.Size = UDim2.new(0, 90, 0, 26)
+restoreBtn.BackgroundColor3 = Color3.fromRGB(28, 24, 42)
+restoreBtn.Text = "↻ Khôi phục"
+restoreBtn.TextColor3 = Color3.fromRGB(190, 182, 225)
+restoreBtn.Font = Enum.Font.Gotham
+restoreBtn.TextSize = 8
+restoreBtn.Parent = timelinePanel
+applyCorner(restoreBtn, 7)
+
+local footerDot = Instance.new("Frame")
+footerDot.Position = UDim2.new(0, 14, 1, -14)
+footerDot.Size = UDim2.new(0, 6, 0, 6)
+footerDot.BackgroundColor3 = Color3.fromRGB(152, 122, 255)
+footerDot.Parent = mainFrame
+applyCorner(footerDot, 3)
+
+local footerLbl = Instance.new("TextLabel")
+footerLbl.Position = UDim2.new(0, 24, 1, -19)
+footerLbl.Size = UDim2.new(0, 440, 0, 14)
+footerLbl.BackgroundTransparency = 1
+footerLbl.Text = "Sẵn sàng. Nhập username rồi chọn bộ để tải qua khu chỉnh sửa Brookhaven."
+footerLbl.TextColor3 = Color3.fromRGB(155, 148, 185)
+footerLbl.Font = Enum.Font.Gotham
+footerLbl.TextSize = 8
+footerLbl.TextXAlignment = Enum.TextXAlignment.Left
+footerLbl.Parent = mainFrame
+
+---------------------------------------------------------------------------
+-- CAMERA 3D & RENDER
+---------------------------------------------------------------------------
+local function updateViewportCamera()
+    local yawRad = math.rad(State.cameraYaw)
+    local pitchRad = math.rad(State.cameraPitch)
+    local target = Vector3.new(0, 2.2, 0)
+    local offset = Vector3.new(
+        math.sin(yawRad) * math.cos(pitchRad),
+        math.sin(pitchRad),
+        math.cos(yawRad) * math.cos(pitchRad)
+    ) * State.cameraDistance
+    vpCamera.CFrame = CFrame.new(target + offset, target)
+end
+
+local renderPreviewModel
+renderPreviewModel = function(desc)
+    State.renderToken += 1
+    local token = State.renderToken
+    worldModel:ClearAllChildren()
+    State.currentModel = nil
+    if not desc then
+        vpPlaceholder.Visible = true
+        return
+    end
+    vpPlaceholder.Text = "👤\n\nĐang dựng mô hình 3D..."
+    vpPlaceholder.Visible = true
+
+    task.spawn(function()
+        local ok, model = pcall(function()
+            return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+        end)
+        if not ok or not model then
+            ok, model = pcall(function()
+                return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R6)
+            end)
+        end
+        if token ~= State.renderToken then
+            if model then pcall(function() model:Destroy() end) end
+            return
+        end
+        if not ok or not model then
+            vpPlaceholder.Text = "Không dựng được mô hình 3D.\nVẫn có thể bấm tải qua Brookhaven."
+            vpPlaceholder.Visible = true
+            return
+        end
+        if State.currentModel and State.currentModel.Parent then
+            State.currentModel:Destroy()
+        end
+        vpPlaceholder.Visible = false
+        model.Parent = worldModel
+        State.currentModel = model
+
+        local ok2, cf, size = pcall(function() return model:GetBoundingBox() end)
+        if ok2 and cf then
+            local shift = Vector3.new(-cf.Position.X, -cf.Position.Y + size.Y * 0.5, -cf.Position.Z)
+            model:PivotTo(model:GetPivot() + shift)
+            State.cameraDistance = math.clamp(size.Y * 1.45, 5, 13)
+        else
+            State.cameraDistance = 6.5
+        end
+        State.cameraYaw = 25
+        State.cameraPitch = 5
+        updateViewportCamera()
+    end)
+end
+
+minusBtn.MouseButton1Click:Connect(function()
+    State.cameraDistance = math.clamp(State.cameraDistance - 0.8, 3, 16)
+    updateViewportCamera()
+end)
+plusBtn.MouseButton1Click:Connect(function()
+    State.cameraDistance = math.clamp(State.cameraDistance + 0.8, 3, 16)
+    updateViewportCamera()
+end)
+
+viewport.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        State.dragging = true
+        State.lastInput = Vector2.new(input.Position.X, input.Position.Y)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if not State.dragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        local current = Vector2.new(input.Position.X, input.Position.Y)
+        local delta = current - State.lastInput
+        State.lastInput = current
+        State.cameraYaw -= delta.X * 0.6
+        State.cameraPitch = math.clamp(State.cameraPitch + delta.Y * 0.4, -35, 45)
+        updateViewportCamera()
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        State.dragging = false
+    end
+end)
+
+---------------------------------------------------------------------------
+-- TÓM TẮT MÓN ĐỒ
+---------------------------------------------------------------------------
+local function buildItemsSummary(desc)
+    if not desc then return "Chưa chọn avatar." end
+    local lines = {}
+    local function add(label, val)
+        if val and val ~= 0 and val ~= "" then
+            table.insert(lines, string.format("• %s: %s", label, tostring(val)))
+        end
+    end
+    add("Head", desc.Head)
+    add("Torso", desc.Torso)
+    add("LeftArm", desc.LeftArm)
+    add("RightArm", desc.RightArm)
+    add("LeftLeg", desc.LeftLeg)
+    add("RightLeg", desc.RightLeg)
+    add("Shirt", desc.Shirt)
+    add("Pants", desc.Pants)
+    add("T-Shirt", desc.GraphicTShirt)
+    add("Face", desc.Face)
+    add("Mũ", desc.HatAccessory)
+    add("Tóc", desc.HairAccessory)
+    add("Mặt", desc.FaceAccessory)
+    add("Cổ", desc.NeckAccessory)
+    add("Vai", desc.ShouldersAccessory)
+    add("Trước", desc.FrontAccessory)
+    add("Sau", desc.BackAccessory)
+    add("Eo", desc.WaistAccessory)
+    if #State.currentBundleIds > 0 then
+        add("Bundle", table.concat(State.currentBundleIds, ","))
+    end
+    table.insert(lines, string.format("• Scale: %.2f / %.2f / %.2f",
+        desc.HeightScale or 1, desc.WidthScale or 1, desc.HeadScale or 1))
+    return table.concat(lines, "\n")
+end
+
+---------------------------------------------------------------------------
+-- KHO OUTFITS
+---------------------------------------------------------------------------
+local function clearOutfitCards()
+    for _, c in ipairs(State.outfitCards) do
+        if c and c.Parent then c:Destroy() end
+    end
+    State.outfitCards = {}
+end
+
+local function updateCardHighlight(selectedCard)
+    for _, c in ipairs(State.outfitCards) do
+        local stroke = c:FindFirstChildOfClass("UIStroke")
+        if stroke then
+            stroke.Color = (c == selectedCard) and Color3.fromRGB(185, 155, 255) or Color3.fromRGB(52, 45, 80)
+            stroke.Thickness = (c == selectedCard) and 2 or 1
+        end
+    end
+end
+
+local selectOutfitCard, fetchOutfitDetails
+
+selectOutfitCard = function(card, outfitData)
+    State.selectedOutfitId = outfitData.id
+    State.selectedOutfitName = outfitData.name
+    State.currentDesc = cloneDesc(outfitData.desc)
+    State.currentBundleIds = outfitData.bundleIds or {}
+    updateCardHighlight(card)
+
+    profileSub.Text = string.format("Bộ: %s\nID: %s • Đã gồm toàn bộ Bundle.", outfitData.name, tostring(outfitData.id))
+    if outfitData.thumb then
+        avatarThumb.Image = outfitData.thumb
+        slotImg.Image = outfitData.thumb
+    end
+    itemsList.Text = buildItemsSummary(outfitData.desc)
+    renderPreviewModel(outfitData.desc)
+end
+
+fetchOutfitDetails = function(outfitData, card)
+    if outfitData.loading then return end
+    if outfitData.desc then
+        selectOutfitCard(card, outfitData)
+        return
+    end
+    outfitData.loading = true
+    profileSub.Text = "Đang tải chi tiết bộ " .. tostring(outfitData.name) .. "..."
+    task.spawn(function()
+        local bestDesc, bestBundleIds = nil, {}
+        local doneEngine, doneHttp = false, false
+
+        task.spawn(function()
+            local d = getDescFromOutfitId(outfitData.id, 5)
+            if d then bestDesc = cloneDesc(d) end
+            doneEngine = true
+        end)
+
+        task.spawn(function()
+            local detail = httpGetJson("https://avatar.roblox.com/v1/outfits/" .. tostring(outfitData.id) .. "/details", 4)
+            if detail then
+                local d, bids = buildDescFromJson(detail, nil)
+                if not bestDesc then bestDesc = d end
+                if bids and #bids > 0 then bestBundleIds = bids end
+                -- thử lấy danh sách bundle từ detail nếu có
+                if type(detail.bundles) == "table" then
+                    for _, b in ipairs(detail.bundles) do
+                        local bid = tonumber(type(b) == "table" and (b.id or b.Id) or b)
+                        if bid then
+                            local exists = false
+                            for _, v in ipairs(bestBundleIds) do if v == bid then exists = true end end
+                            if not exists then table.insert(bestBundleIds, bid) end
+                        end
+                    end
+                end
+            end
+            doneHttp = true
+        end)
+
+        local t0 = os.clock()
+        while os.clock() - t0 < 5.5 do
+            if bestDesc and (doneEngine or doneHttp) then
+                -- đợi thêm chút để lấy bundle nếu có
+                if doneHttp then break end
+            end
+            if doneEngine and doneHttp then break end
+            task.wait(0.05)
+        end
+
+        if not bestDesc then
+            outfitData.loading = false
+            profileSub.Text = "Không tải được chi tiết bộ này."
+            return
+        end
+
+        outfitData.desc = bestDesc
+        outfitData.bundleIds = bestBundleIds
+        outfitData.loading = false
+        selectOutfitCard(card, outfitData)
+    end)
+end
+
+local function createOutfitCard(outfitData, order)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(0, 70, 0, 78)
+    card.BackgroundColor3 = Color3.fromRGB(25, 22, 37)
+    card.LayoutOrder = order
+    card.Parent = outfitsScroll
+    applyCorner(card, 10)
+    applyStroke(card, Color3.fromRGB(52, 45, 80), 1, 0.3)
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.Parent = card
+
+    local img = Instance.new("ImageLabel")
+    img.Size = UDim2.new(0, 52, 0, 52)
+    img.Position = UDim2.new(0.5, -26, 0, 4)
+    img.BackgroundColor3 = Color3.fromRGB(16, 14, 24)
+    img.ScaleType = Enum.ScaleType.Fit
+    img.Image = outfitData.thumb or ""
+    img.Parent = card
+    applyCorner(img, 8)
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, -4, 0, 16)
+    nameLbl.Position = UDim2.new(0, 2, 1, -18)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = outfitData.name or "Bộ"
+    nameLbl.TextColor3 = Color3.fromRGB(210, 202, 240)
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.TextSize = 8
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLbl.Parent = card
+
+    btn.MouseButton1Click:Connect(function()
+        if outfitData.isProfile then
+            selectOutfitCard(card, outfitData)
+        else
+            fetchOutfitDetails(outfitData, card)
+        end
+    end)
+
+    table.insert(State.outfitCards, card)
+    return card
+end
+
+local function loadOutfitsForUser(userId, profileDesc, profileBundleIds)
+    clearOutfitCards()
+    outfitsEmptyLbl.Visible = false
+    State.outfits = {}
+
+    local profileOutfit = {
+        id = "profile",
+        name = "Hồ sơ",
+        desc = profileDesc,
+        bundleIds = profileBundleIds or {},
+        thumb = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", userId),
+        isProfile = true,
+    }
+    table.insert(State.outfits, profileOutfit)
+    local firstCard = createOutfitCard(profileOutfit, 1)
+    State.selectedOutfitId = "profile"
+    State.selectedOutfitName = "Hồ sơ"
+    State.currentDesc = cloneDesc(profileDesc)
+    State.currentBundleIds = profileBundleIds or {}
+    updateCardHighlight(firstCard)
+
+    task.spawn(function()
+        local data = httpGetJson(string.format("https://avatar.roblox.com/v1/users/%d/outfits?limit=50&page=1", userId), 5)
+        local list = nil
+        if type(data) == "table" then
+            list = data.data or data.outfits
+        end
+        if type(list) ~= "table" or #list == 0 then
+            outfitsCountLbl.Text = "Không lấy được kho Outfits (API chặn/riêng tư) · vẫn có Hồ sơ"
+            return
+        end
+        local order = 2
+        for _, item in ipairs(list) do
+            if type(item) == "table" and item.id then
+                local oData = {
+                    id = item.id,
+                    name = item.name or tostring(item.id),
+                    desc = nil,
+                    bundleIds = {},
+                    loading = false,
+                    thumb = string.format("rbxthumb://type=Outfit&id=%d&w=150&h=150", item.id),
+                    isProfile = false,
+                }
+                table.insert(State.outfits, oData)
+                createOutfitCard(oData, order)
+                order += 1
+            end
+        end
+        outfitsCountLbl.Text = string.format("%d trang phục · chạm vào một bộ để xem trước", #State.outfits)
+    end)
+end
+
+---------------------------------------------------------------------------
+-- TỰ ĐỘNG HÓA KHU CHỈNH SỬA AVATAR CỦA BROOKHAVEN
+---------------------------------------------------------------------------
+local function isInsideOurGui(obj)
+    return obj:IsDescendantOf(gui)
+end
+
+local function isVisibleHierarchy(obj)
+    local cur = obj
+    while cur and cur ~= PlayerGui do
+        if cur:IsA("GuiObject") and not cur.Visible then
+            return false
+        end
+        cur = cur.Parent
+    end
+    return true
+end
+
+local function clickGuiButton(btn)
+    if not btn or not btn.Parent then return false end
+    local fired = false
+    if type(firesignal) == "function" then
+        for _, sigName in ipairs({"MouseButton1Click", "Activated", "MouseButton1Down", "TouchTap"}) do
+            local ok, sig = pcall(function() return btn[sigName] end)
+            if ok and sig then
+                if pcall(firesignal, sig) then fired = true end
+            end
+        end
+    end
+    if type(getconnections) == "function" then
+        for _, sigName in ipairs({"MouseButton1Click", "Activated", "TouchTap"}) do
+            local ok, sig = pcall(function() return btn[sigName] end)
+            if ok and sig then
+                local ok2, conns = pcall(getconnections, sig)
+                if ok2 and type(conns) == "table" then
+                    for _, conn in ipairs(conns) do
+                        pcall(function()
+                            if type(conn.Function) == "function" then
+                                conn.Function()
+                                fired = true
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+    local absPos, absSize = btn.AbsolutePosition, btn.AbsoluteSize
+    if absPos and absSize then
+        local x = absPos.X + absSize.X / 2
+        local y = absPos.Y + absSize.Y / 2
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.wait(0.03)
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end)
+        if type(mouse1press) == "function" and type(mouse1release) == "function" then
+            pcall(function()
+                mouse1press()
+                task.wait(0.03)
+                mouse1release()
+            end)
+        end
+    end
+    return fired
+end
+
+local function findVisibleButtonsByKeywords(keywords, excludeOurGui)
+    local results = {}
+    for _, d in ipairs(PlayerGui:GetDescendants()) do
+        if (not excludeOurGui or not d:IsDescendantOf(gui)) and d:IsA("GuiButton") and isVisibleHierarchy(d) then
+            local text = ""
+            if d:IsA("TextButton") then
+                text = tostring(d.Text or "")
+            else
+                local tl = d:FindFirstChildWhichIsA("TextLabel")
+                if tl then text = tostring(tl.Text or "") end
+            end
+            local low = text:lower()
+            if low == "" and d:IsA("ImageButton") then
+                -- thử tìm TextLabel sâu hơn 1 cấp
+                for _, c in ipairs(d:GetDescendants()) do
+                    if c:IsA("TextLabel") then
+                        low = tostring(c.Text or ""):lower()
+                        if low ~= "" then break end
+                    end
+                end
+            end
+            for _, kw in ipairs(keywords) do
+                if low:find(kw, 1, true) then
+                    table.insert(results, d)
+                    break
+                end
+            end
+        elseif (not excludeOurGui or not d:IsDescendantOf(gui)) and (d:IsA("TextLabel") or d:IsA("Frame")) and isVisibleHierarchy(d) then
+            local text = ""
+            if d:IsA("TextLabel") then
+                text = tostring(d.Text or "")
+            else
+                local tl = d:FindFirstChildWhichIsA("TextLabel")
+                if tl then text = tostring(tl.Text or "") end
+            end
+            local low = text:lower()
+            for _, kw in ipairs(keywords) do
+                if low:find(kw, 1, true) then
+                    -- tìm GuiButton cha gần nhất
+                    local p = d
+                    local btn = nil
+                    for _=1,4 do
+                        if not p or p:IsA("ScreenGui") then break end
+                        if p:IsA("GuiButton") then btn = p break end
+                        p = p.Parent
+                    end
+                    if btn then table.insert(results, btn) end
+                    break
+                end
+            end
+        end
+    end
+    return results
+end
+
+local function findBrookhavenAvatarEditorButton()
+    local keywords = {"trình chỉnh sửa avatar", "chỉnh sửa avatar", "avatar editor", "edit avatar"}
+    local btns = findVisibleButtonsByKeywords(keywords, true)
+    if #btns > 0 then return btns[1] end
+    return nil
+end
+
+local function getContextText(obj)
+    local parts = {}
+    local function add(t)
+        if type(t) == "string" and t ~= "" then table.insert(parts, t:lower()) end
+    end
+    add(obj.Name)
+    if obj:IsA("TextBox") then add(obj.PlaceholderText) end
+    if obj:IsA("TextLabel") or obj:IsA("TextButton") then add(obj.Text) end
+    local p = obj.Parent
+    for depth = 1, 2 do
+        if not p or p:IsA("ScreenGui") or p:IsA("PlayerGui") then break end
+        if p:IsA("TextLabel") or p:IsA("TextButton") then add(p.Text) end
+        add(p.Name)
+        for _, c in ipairs(p:GetChildren()) do
+            if c ~= obj and (c:IsA("TextLabel") or c:IsA("TextButton")) then
+                add(c.Text)
+            end
+        end
+        p = p.Parent
+    end
+    return table.concat(parts, " ")
+end
+
+local function determineValueForContext(ctx, desc, bundleIds)
+    local function has(...)
+        for _, k in ipairs({...}) do
+            if ctx:find(k, 1, true) then return true end
+        end
+        return false
+    end
+
+    if has("t-shirt", "tshirt", "áo phông", "ao phong", "graphic") then
+        return desc.GraphicTShirt
+    end
+    if has("quần", "quan", "pants") then
+        return desc.Pants
+    end
+    if has("shirt", "áo sơ mi", "ao so mi", "áo") then
+        return desc.Shirt
+    end
+    if has("phụ kiện mặt", "face accessory", "faceaccessory") then
+        return firstNumber(desc.FaceAccessory)
+    end
+    if has("khuôn mặt", "khuon mat", "face") then
+        return desc.Face
+    end
+    if has("tóc", "toc", "hair") then
+        return firstNumber(desc.HairAccessory)
+    end
+    if has("mũ", "nón", "hat", "mu", "non") then
+        return firstNumber(desc.HatAccessory)
+    end
+    if has("sau lưng", "back") then
+        return firstNumber(desc.BackAccessory)
+    end
+    if has("trước", "front") then
+        return firstNumber(desc.FrontAccessory)
+    end
+    if has("cổ", "neck") then
+        return firstNumber(desc.NeckAccessory)
+    end
+    if has("vai", "shoulder") then
+        return firstNumber(desc.ShouldersAccessory)
+    end
+    if has("eo", "waist") then
+        return firstNumber(desc.WaistAccessory)
+    end
+    if has("bundle", "gói", "goi", "package", "bộ phận", "bo phan", "thân hình", "than hinh") then
+        if bundleIds and #bundleIds > 0 then
+            return table.concat(bundleIds, ",")
+        end
+        return firstNumber(desc.Head) or ""
+    end
+    if has("head scale", "tỉ lệ đầu", "ti le dau") then
+        return desc.HeadScale
+    end
+    if has("chiều cao", "height") then
+        return desc.HeightScale
+    end
+    if has("chiều rộng", "width") then
+        return desc.WidthScale
+    end
+    if has("độ sâu", "depth") then
+        return desc.DepthScale
+    end
+    if has("tỷ lệ", "proportion") then
+        return desc.ProportionScale
+    end
+    if has("dáng người", "body type", "bodytype") then
+        return desc.BodyTypeScale
+    end
+    if has("đầu", "head") then
+        return firstNumber(desc.Head)
+    end
+    if has("thân", "torso") then
+        return firstNumber(desc.Torso)
+    end
+    if has("tay trái", "left arm") then
+        return firstNumber(desc.LeftArm)
+    end
+    if has("tay phải", "right arm") then
+        return firstNumber(desc.RightArm)
+    end
+    if has("chân trái", "left leg") then
+        return firstNumber(desc.LeftLeg)
+    end
+    if has("chân phải", "right leg") then
+        return firstNumber(desc.RightLeg)
+    end
+    return nil
+end
+
+local function setTextBoxValue(tb, value)
+    local str = ""
+    if value ~= nil and value ~= 0 and value ~= "" then
+        if type(value) == "number" then
+            if value % 1 == 0 then
+                str = tostring(math.floor(value))
+            else
+                str = string.format("%.2f", value)
+            end
+        else
+            str = tostring(value)
+        end
+    end
+    if tb.Text ~= str then
+        pcall(function() tb:CaptureFocus() end)
+        tb.Text = str
+        task.wait(0.02)
+        pcall(function() tb:ReleaseFocus(true) end)
+        if type(firesignal) == "function" then
+            pcall(firesignal, tb.FocusLost, true)
+            pcall(firesignal, tb.FocusLost, false)
+        end
+    end
+end
+
+local function fillVisibleEditorTextBoxes(desc, bundleIds)
+    local count = 0
+    for _, d in ipairs(PlayerGui:GetDescendants()) do
+        if d:IsA("TextBox") and not isInsideOurGui(d) and isVisibleHierarchy(d) then
+            local ctx = getContextText(d)
+            local val = determineValueForContext(ctx, desc, bundleIds)
+            if val ~= nil then
+                setTextBoxValue(d, val)
+                count += 1
+            end
+        end
+    end
+    return count
+end
+
+local function clickEditorApplyButtons()
+    local kws = {"áp dụng", "lưu", "xong", "xác nhận", "đồng ý", "apply", "save", "confirm"}
+    local btns = findVisibleButtonsByKeywords(kws, true)
+    local clicked = 0
+    for _, btn in ipairs(btns) do
+        if btn ~= applyBtn and isVisibleHierarchy(btn) then
+            clickGuiButton(btn)
+            clicked += 1
+            task.wait(0.15)
+            if clicked >= 5 then break end
+        end
+    end
+    return clicked
+end
+
+local function fillBrookhavenAvatarEditor(desc, bundleIds)
+    local totalFilled = 0
+    totalFilled += fillVisibleEditorTextBoxes(desc, bundleIds)
+
+    -- Thử mở từng tab danh mục để lộ các ô nhập
+    local tabs = {
+        {"trang phục", "quần áo", "clothing"},
+        {"phụ kiện", "accessories"},
+        {"cơ thể", "body"},
+        {"tóc", "hair"},
+        {"khuôn mặt", "mặt", "face"},
+        {"da", "màu da", "skin"},
+        {"gói", "bundle", "thân hình"},
+        {"hoạt ảnh", "animation"},
+    }
+    for _, kwList in ipairs(tabs) do
+        local btns = findVisibleButtonsByKeywords(kwList, true)
+        for i = 1, math.min(#btns, 2) do
+            clickGuiButton(btns[i])
+            task.wait(0.22)
+            totalFilled += fillVisibleEditorTextBoxes(desc, bundleIds)
+        end
+    end
+
+    totalFilled += fillVisibleEditorTextBoxes(desc, bundleIds)
+    local applied = clickEditorApplyButtons()
+    return totalFilled, applied
+end
+
+local function openBrookhavenAvatarEditor()
+    local btn = findBrookhavenAvatarEditorButton()
+    if not btn then
+        -- Có thể nút nằm trong menu ẩn, thử tìm TextLabel "Trình chỉnh sửa Avatar" và click
+        local all = findVisibleButtonsByKeywords({"chỉnh sửa"}, true)
+        if #all > 0 then btn = all[1] end
+    end
+    if not btn then return false end
+    clickGuiButton(btn)
+    return true
+end
+
+---------------------------------------------------------------------------
+-- ĐỒNG BỘ ATTRIBUTE / VALUE (HỖ TRỢ BROOKHAVEN NẾU DÙNG STATE)
+---------------------------------------------------------------------------
+local function mapKeyToValue(name, desc, bundleIds)
+    local low = string.lower(tostring(name or ""))
+    if low:find("shirt") and not low:find("tshirt") then return desc.Shirt end
+    if low:find("tshirt") or low:find("graphic") then return desc.GraphicTShirt end
+    if low:find("pants") then return desc.Pants end
+    if low:find("hair") then return firstNumber(desc.HairAccessory) end
+    if low:find("hat") then return firstNumber(desc.HatAccessory) end
+    if low:find("bundle") or low:find("package") then return (#bundleIds > 0 and bundleIds[1] or nil) end
+    if low:find("height") or low:find("cao") then return desc.HeightScale end
+    if low:find("width") or low:find("rong") then return desc.WidthScale end
+    if low:find("depth") then return desc.DepthScale end
+    if low:find("proportion") then return desc.ProportionScale end
+    if low:find("bodytype") then return desc.BodyTypeScale end
+    return nil
+end
+
+local function syncStateObjects(desc, bundleIds)
+    if not desc then return end
+    for _, obj in ipairs({LocalPlayer, LocalPlayer.Character}) do
+        if obj then
+            local ok, attrs = pcall(function() return obj:GetAttributes() end)
+            if ok and type(attrs) == "table" then
+                for name, _ in pairs(attrs) do
+                    local v = mapKeyToValue(name, desc, bundleIds)
+                    if v ~= nil then
+                        pcall(function() obj:SetAttribute(name, v) end)
+                    end
+                end
+            end
+            for _, c in ipairs(obj:GetDescendants()) do
+                if c:IsA("ValueBase") then
+                    local v = mapKeyToValue(c.Name, desc, bundleIds)
+                    if v ~= nil then
+                        pcall(function()
+                            if c:IsA("StringValue") then c.Value = tostring(v)
+                            elseif c:IsA("NumberValue") or c:IsA("IntValue") then c.Value = tonumber(v) or c.Value end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- ÁP DỤNG LOCAL (DỰ PHÒNG KHI BROOKHAVEN KHÔNG MỞ ĐƯỢC EDITOR)
+---------------------------------------------------------------------------
+local function applyDescLocally(desc)
+    if not desc then return false end
+    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return false end
+
+    State.applying = true
+    local ok = pcall(function()
+        humanoid:ApplyDescription(desc, Enum.AssetTypeVerification.Default)
+    end)
+    if not ok then
+        ok = pcall(function()
+            humanoid:ApplyDescription(desc)
+        end)
+    end
+    task.wait(0.05)
+    State.applying = false
+    return ok
+end
+
+---------------------------------------------------------------------------
+-- DÒNG THỜI GIAN
+---------------------------------------------------------------------------
+local function addTimelineEntry(desc, labelText)
+    if not desc then return end
+    table.insert(State.timeline, {
+        desc = cloneDesc(desc),
+        label = labelText or "Mới",
+    })
+    State.timelineIndex = #State.timeline
+    tlStatus.Text = "Đã lưu: " .. (labelText or "thay đổi")
+end
+
+---------------------------------------------------------------------------
+-- TẢI PROFILE / OUTFIT / BUNDLE
+---------------------------------------------------------------------------
+local function resolveUser(query)
+    query = (query or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@", "")
+    if query == "" then return nil end
+
+    local num = tonumber(query)
+    if num then
+        local username = "User_" .. tostring(num)
+        local display = username
+        local name = runWithTimeout(function()
+            return Players:GetNameFromUserIdAsync(num)
+        end, 3)
+        if name then username = name end
+        display = username
+        local info = httpGetJson("https://users.roblox.com/v1/users/" .. tostring(num), 2)
+        if info then
+            username = info.name or username
+            display = info.displayName or username
+        end
+        return num, username, display
+    end
+
+    local id = nil
+    task.spawn(function()
+        local res = runWithTimeout(function()
+            return Players:GetUserIdFromNameAsync(query)
+        end, 3)
+        if res and not id then id = res end
+    end)
+    task.spawn(function()
+        local data = httpGetJson("https://api.roblox.com/users/get-by-username?username=" .. encodeUrl(query), 3)
+        if data then
+            local v = data.Id or data.id
+            if v and not id then id = v end
+        end
+    end)
+
+    local t0 = os.clock()
+    while not id and (os.clock() - t0) < 4.5 do
+        task.wait(0.05)
+    end
+    if not id then return nil end
+
+    local username, display = query, query
+    local info = httpGetJson("https://users.roblox.com/v1/users/" .. tostring(id), 2)
+    if info then
+        username = info.name or username
+        display = info.displayName or username
+    end
+    return id, username, display
+end
+
+local function loadSingleSpecial(kind, id)
+    profileName.Text = kind .. " #" .. tostring(id)
+    profileSub.Text = "Đang tải toàn bộ Bundle..."
+    task.spawn(function()
+        local desc, bundleIds = nil, {}
+        if kind == "bundle" then
+            table.insert(bundleIds, id)
+            local d, bids = buildDescFromJson({ bundles = { id } }, nil)
+            desc = d
+            for _, v in ipairs(bids or {}) do
+                local exists = false
+                for _, e in ipairs(bundleIds) do if e == v then exists = true end end
+                if not exists then table.insert(bundleIds, v) end
+            end
+        else
+            local dEngine = getDescFromOutfitId(id, 5)
+            if dEngine then desc = cloneDesc(dEngine) end
+            local detail = httpGetJson("https://avatar.roblox.com/v1/outfits/" .. tostring(id) .. "/details", 4)
+            if detail then
+                local dJson, bids = buildDescFromJson(detail, nil)
+                if not desc then desc = dJson end
+                if bids and #bids > 0 then bundleIds = bids end
+                if type(detail.bundles) == "table" then
+                    for _, b in ipairs(detail.bundles) do
+                        local bid = tonumber(type(b) == "table" and (b.id or b.Id) or b)
+                        if bid then table.insert(bundleIds, bid) end
+                    end
+                end
+            end
+        end
+
+        if not desc then
+            profileSub.Text = "Không tải được dữ liệu từ API."
+            return
+        end
+
+        State.selectedUserId = nil
+        State.selectedUsername = kind .. ":" .. tostring(id)
+        State.selectedDisplayName = kind .. " #" .. tostring(id)
+        State.currentDesc = desc
+        State.currentBundleIds = bundleIds
+        State.selectedOutfitId = kind .. ":" .. tostring(id)
+        State.selectedOutfitName = kind .. " #" .. tostring(id)
+        clearOutfitCards()
+        outfitsEmptyLbl.Visible = true
+        outfitsEmptyLbl.Text = "Đang xem " .. kind .. " #" .. tostring(id) .. " (đã gồm toàn bộ bundle)."
+        outfitsCountLbl.Text = "Xem trực tiếp " .. kind
+        itemsList.Text = buildItemsSummary(desc)
+        renderPreviewModel(desc)
+        profileSub.Text = "Đã tải xong. Bấm nút để tải qua khu chỉnh sửa Brookhaven."
+    end)
+end
+
+local function loadProfile(query)
+    query = (query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if query == "" then return end
+
+    local bundleMatch = query:match("^[Bb]undle:(%d+)$")
+    if bundleMatch then
+        loadSingleSpecial("bundle", tonumber(bundleMatch))
+        return
+    end
+    local outfitMatch = query:match("^[Oo]utfit:(%d+)$")
+    if outfitMatch then
+        loadSingleSpecial("outfit", tonumber(outfitMatch))
+        return
+    end
+
+    profileName.Text = "Đang tìm người dùng..."
+    profileSub.Text = "Vui lòng chờ trong giây lát..."
+    outfitsCountLbl.Text = "Đang tìm người dùng..."
+
+    task.spawn(function()
+        local userId, username, displayName = resolveUser(query)
+        if not userId then
+            profileName.Text = "Không tìm thấy người dùng"
+            profileSub.Text = "Kiểm tra lại username hoặc ID."
+            return
+        end
+
+        profileName.Text = string.format("%s (@%s)", displayName, username)
+        profileSub.Text = string.format("ID: %d • Đang tải Avatar + Bundle...", userId)
+        outfitsCountLbl.Text = "Đang tải avatar..."
+
+        local engineDesc = nil
+        local httpDesc, httpBundles, avatarJson = nil, {}, nil
+
+        task.spawn(function()
+            local d = getDescFromUserId(userId, 7)
+            if d then engineDesc = d end
+        end)
+        task.spawn(function()
+            avatarJson = httpGetJson("https://avatar.roblox.com/v1/users/" .. tostring(userId) .. "/avatar", 5)
+            if avatarJson then
+                local d, bids = buildDescFromJson(avatarJson, nil)
+                httpDesc = d
+                httpBundles = bids or {}
+            end
+        end)
+
+        local t0 = os.clock()
+        while (os.clock() - t0) < 8 do
+            if engineDesc or (avatarJson and httpDesc) then break end
+            task.wait(0.05)
+        end
+
+        local desc, bundleIds = nil, {}
+        if engineDesc then
+            desc = cloneDesc(engineDesc)
+            -- đợi thêm tối đa 1.2s để lấy bundle IDs từ avatarJson
+            local t1 = os.clock()
+            while not avatarJson and (os.clock() - t1) < 1.2 do
+                task.wait(0.05)
+            end
+            if avatarJson and type(avatarJson.bundles) == "table" then
+                for _, b in ipairs(avatarJson.bundles) do
+                    local bid = tonumber(type(b) == "table" and (b.id or b.Id) or b)
+                    if bid then table.insert(bundleIds, bid) end
+                end
+            end
+            if #bundleIds == 0 and httpBundles then
+                bundleIds = httpBundles
+            end
+        elseif httpDesc then
+            desc = httpDesc
+            bundleIds = httpBundles or {}
+        end
+
+        if not desc then
+            profileSub.Text = "Không tải được avatar. Thử lại hoặc nhập ID trực tiếp."
+            return
+        end
+
+        State.selectedUserId = userId
+        State.selectedUsername = username
+        State.selectedDisplayName = displayName
+        State.currentDesc = desc
+        State.currentBundleIds = bundleIds
+        State.selectedOutfitId = "profile"
+        State.selectedOutfitName = "Hồ sơ"
+
+        avatarThumb.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", userId)
+        slotImg.Image = avatarThumb.Image
+        profileSub.Text = string.format("ID: %d • Đã tải xong Avatar + Bundle\nChọn bộ bên dưới hoặc bấm tải qua Brookhaven.", userId)
+        itemsList.Text = buildItemsSummary(desc)
+
+        renderPreviewModel(desc)
+        loadOutfitsForUser(userId, desc, bundleIds)
+    end)
+end
+
+---------------------------------------------------------------------------
+-- NÚT ÁP DỤNG: MỞ KHU CHỈNH SỬA BROOKHAVEN + ĐIỀN DỮ LIỆU + BẤM LƯU
+---------------------------------------------------------------------------
+applyBtn.MouseButton1Click:Connect(function()
+    if not State.currentDesc then
+        profileSub.Text = "Hãy chọn Hồ sơ hoặc một bộ trang phục trước."
+        return
+    end
+    if not descLooksValid(State.currentDesc) then
+        profileSub.Text = "Dữ liệu avatar rỗng/không hợp lệ, chưa áp dụng để tránh xóa đồ."
+        return
+    end
+
+    local before = snapshotCharacter and snapshotCharacter() or nil
+    if before then
+        addTimelineEntry(before, "Trước khi đổi")
+    end
+
+    applyBtn.Text = "Đang mở khu chỉnh sửa Brookhaven..."
+    task.spawn(function()
+        local desc = cloneDesc(State.currentDesc)
+        local bundleIds = State.currentBundleIds or {}
+
+        syncStateObjects(desc, bundleIds)
+
+        local opened = openBrookhavenAvatarEditor()
+        if opened then
+            task.wait(0.9)
+            local filled, applied = fillBrookhavenAvatarEditor(desc, bundleIds)
+            applyBtn.Text = string.format("Đã điền %d ô, bấm %d nút...", filled, applied)
+            task.wait(0.5)
+        else
+            applyBtn.Text = "Không thấy nút chỉnh sửa, áp dụng dự phòng..."
+            task.wait(0.25)
+        end
+
+        -- Dự phòng cục bộ nếu desc hợp lệ
+        local localOk = applyDescLocally(desc)
+        addTimelineEntry(desc, "Bộ: " .. tostring(State.selectedOutfitName))
+        State.lockedDesc = cloneDesc(desc)
+
+        if opened then
+            applyBtn.Text = "✓ Đã đẩy qua khu chỉnh sửa Brookhaven"
+        elseif localOk then
+            applyBtn.Text = "✓ Đã áp dụng cục bộ (không thấy nút Brookhaven)"
+        else
+            applyBtn.Text = "✕ Không áp dụng được"
+        end
+        task.wait(1.5)
+        applyBtn.Text = "✓ Tải qua khu chỉnh sửa Brookhaven"
+    end)
+end)
+
+---------------------------------------------------------------------------
+-- CÁC NÚT KHÁC
+---------------------------------------------------------------------------
+searchGoBtn.MouseButton1Click:Connect(function()
+    loadProfile(searchBox.Text)
+end)
+searchBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then loadProfile(searchBox.Text) end
+end)
+
+favBtn.MouseButton1Click:Connect(function()
+    if not State.selectedUserId and not State.selectedOutfitId then return end
+    local key = tostring(State.selectedOutfitId or State.selectedUserId)
+    if State.favorites[key] then
+        State.favorites[key] = nil
+        favBtn.Text = "☆ Yêu thích"
+    else
+        State.favorites[key] = { username = State.selectedUsername, outfit = State.selectedOutfitName }
+        favBtn.Text = "★ Đã yêu thích"
+    end
+end)
+
+infoBtn.MouseButton1Click:Connect(function()
+    profileSub.Text = string.format(
+        "UserId: %s • @%s\nBộ: %s (ID: %s)",
+        tostring(State.selectedUserId or "?"),
+        tostring(State.selectedUsername or "?"),
+        tostring(State.selectedOutfitName or "Hồ sơ"),
+        tostring(State.selectedOutfitId or "profile")
+    )
+end)
+
+undoBtn.MouseButton1Click:Connect(function()
+    if #State.timeline == 0 then return end
+    State.timelineIndex = math.max(1, State.timelineIndex - 1)
+    local entry = State.timeline[State.timelineIndex]
+    if entry and entry.desc then
+        State.currentDesc = cloneDesc(entry.desc)
+        applyDescLocally(entry.desc)
+        renderPreviewModel(entry.desc)
+        tlStatus.Text = "Hoàn tác: " .. entry.label
+    end
+end)
+
+restoreBtn.MouseButton1Click:Connect(function()
+    local first = State.timeline[1]
+    if first and first.desc then
+        State.currentDesc = cloneDesc(first.desc)
+        applyDescLocally(first.desc)
+        renderPreviewModel(first.desc)
+        tlStatus.Text = "Đã khôi phục trạng thái đầu"
+    end
+end)
+
+customizeBtn.MouseButton1Click:Connect(function()
+    local opened = openBrookhavenAvatarEditor()
+    tlStatus.Text = opened and "Đã mở khu chỉnh sửa Brookhaven" or "Không thấy nút chỉnh sửa"
+end)
+
+lockBtn.MouseButton1Click:Connect(function()
+    State.isLocked = not State.isLocked
+    if State.isLocked then
+        lockBtn.Text = "🔒 Khóa: Bật"
+        lockBtn.BackgroundColor3 = Color3.fromRGB(40, 80, 60)
+        lockBtn.TextColor3 = Color3.fromRGB(220, 255, 235)
+        tlStatus.Text = "Khóa avatar bật"
+    else
+        lockBtn.Text = "🔓 Khóa: Tắt"
+        lockBtn.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
+        lockBtn.TextColor3 = Color3.fromRGB(255, 220, 220)
+        tlStatus.Text = "Khóa avatar tắt"
+    end
+end)
+
+-- Vòng lặp khóa (mặc định TẮT để không đè khu chỉnh sửa Brookhaven)
+task.spawn(function()
+    while gui and gui.Parent do
+        task.wait(0.5)
+        if State.isLocked and State.lockedDesc and not State.applying then
+            local char = LocalPlayer.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    local ok, cur = pcall(function() return hum:GetAppliedDescription() end)
+                    if ok and cur then
+                        local diff = cur.Shirt ~= State.lockedDesc.Shirt
+                            or cur.Pants ~= State.lockedDesc.Pants
+                            or cur.GraphicTShirt ~= State.lockedDesc.GraphicTShirt
+                            or cur.Head ~= State.lockedDesc.Head
+                            or cur.Torso ~= State.lockedDesc.Torso
+                            or cur.HatAccessory ~= State.lockedDesc.HatAccessory
+                            or cur.HairAccessory ~= State.lockedDesc.HairAccessory
+                        if diff then
+                            State.applying = true
+                            pcall(function() hum:ApplyDescription(State.lockedDesc) end)
+                            State.applying = false
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.7)
+    if State.isLocked and State.lockedDesc then
+        applyDescLocally(State.lockedDesc)
+    end
+end)
+
+---------------------------------------------------------------------------
+-- KHỞI ĐỘNG AN TOÀN
+---------------------------------------------------------------------------
+task.defer(function()
+    local cam = workspace.CurrentCamera
+    if cam then
+        local vp = cam.ViewportSize
+        local s = 1
+        if vp and vp.X > 0 and vp.Y > 0 then
+            s = math.min((vp.X - 16) / 580, (vp.Y - 16) / 410, 1)
+        end
+        if s < 0.42 then s = 0.42 end
+        uiScale.Scale = s
+        cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            local vp2 = cam.ViewportSize
+            if vp2 and vp2.X > 0 and vp2.Y > 0 then
+                local s2 = math.min((vp2.X - 16) / 580, (vp2.Y - 16) / 410, 1)
+                if s2 < 0.42 then s2 = 0.42 end
+                uiScale.Scale = s2
+            end
+        end)
+    end
+
+    task.wait(0.6)
+    local initial = snapshotCharacter and snapshotCharacter() or nil
+    if initial then
+        State.timeline = {{ desc = initial, label = "Ban đầu" }}
+        State.timelineIndex = 1
+        slotImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+    end
+end)
+
+updateViewportCamera()

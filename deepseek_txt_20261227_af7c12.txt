@@ -1,0 +1,1072 @@
+--[[
+    Brookhaven RP — Trích xuất Avatar + Outfits + Bundle IDs để đưa vào Avatar Roblox
+    Lưu thành: brookhaven_avatar.txt (hoặc .lua) rồi chạy trong executor.
+]]
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+for _, name in ipairs({"BrookhavenAvatarCopier", "BrookhavenOutfitLoader"}) do
+    local old = PlayerGui:FindFirstChild(name)
+    if old then old:Destroy() end
+end
+
+local function applyCorner(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 10)
+    c.Parent = inst
+    return c
+end
+
+local function applyStroke(inst, col, th, tr)
+    local s = Instance.new("UIStroke")
+    s.Color = col or Color3.fromRGB(70, 60, 105)
+    s.Thickness = th or 1
+    s.Transparency = tr or 0.35
+    s.Parent = inst
+    return s
+end
+
+local function encodeUrl(s)
+    return (tostring(s):gsub("[^%w%-_%.~]", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end))
+end
+
+local function safeHttpGet(url, timeout)
+    timeout = timeout or 4
+    local result, done = nil, false
+    local headers = { ["Accept"] = "application/json" }
+
+    local function try(fn)
+        task.spawn(function()
+            local ok, res = pcall(fn)
+            if ok and type(res) == "string" and #res > 0 and not done then
+                result = res
+                done = true
+            end
+        end)
+    end
+
+    if type(request) == "function" then
+        try(function()
+            local r = request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if syn and type(syn.request) == "function" then
+        try(function()
+            local r = syn.request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if type(http_request) == "function" then
+        try(function()
+            local r = http_request({ Url = url, Method = "GET", Headers = headers })
+            return r and r.Body
+        end)
+    end
+    if type(game.HttpGetAsync) == "function" then
+        try(function() return game:HttpGetAsync(url) end)
+    end
+    try(function() return game:HttpGet(url) end)
+
+    local t0 = os.clock()
+    while not done and (os.clock() - t0) < timeout do
+        task.wait(0.05)
+    end
+    return result
+end
+
+local function httpGetJson(url, timeout)
+    local body = safeHttpGet(url, timeout)
+    if not body or body == "" then return nil end
+    local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+    if ok and type(data) == "table" then return data end
+    return nil
+end
+
+local function copyToClipboard(text)
+    if type(setclipboard) == "function" then
+        pcall(setclipboard, text)
+        return true
+    end
+    if syn and type(syn.setclipboard) == "function" then
+        pcall(syn.setclipboard, text)
+        return true
+    end
+    if toclipboard then
+        pcall(toclipboard, text)
+        return true
+    end
+    return false
+end
+
+local function firstNumber(str)
+    if not str then return nil end
+    local n = tostring(str):match("%d+")
+    return n and tonumber(n) or nil
+end
+
+---------------------------------------------------------------------------
+-- STATE
+---------------------------------------------------------------------------
+local State = {
+    userId = nil,
+    username = nil,
+    displayName = nil,
+    desc = nil,
+    bundleIds = {},
+    outfits = {},
+    outfitCards = {},
+    currentOutfitName = "Hồ sơ",
+    currentOutfitId = "profile",
+    model = nil,
+    renderToken = 0,
+    cameraYaw = 25,
+    cameraPitch = 5,
+    cameraDistance = 6.5,
+    dragging = false,
+    lastInput = Vector2.zero,
+    lastExtractText = "",
+}
+
+---------------------------------------------------------------------------
+-- GUI
+---------------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "BrookhavenAvatarCopier"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = PlayerGui
+
+local reopenBtn = Instance.new("TextButton")
+reopenBtn.Size = UDim2.new(0, 90, 0, 38)
+reopenBtn.Position = UDim2.new(0, 12, 0.5, -19)
+reopenBtn.BackgroundColor3 = Color3.fromRGB(45, 35, 80)
+reopenBtn.Text = "👤 MỞ"
+reopenBtn.TextSize = 12
+reopenBtn.Font = Enum.Font.GothamBold
+reopenBtn.TextColor3 = Color3.fromRGB(230, 220, 255)
+reopenBtn.Visible = false
+reopenBtn.Parent = gui
+applyCorner(reopenBtn, 10)
+applyStroke(reopenBtn, Color3.fromRGB(140, 110, 230), 1.5, 0.1)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+mainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+mainFrame.Size = UDim2.new(0, 580, 0, 420)
+mainFrame.BackgroundColor3 = Color3.fromRGB(19, 17, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = gui
+applyCorner(mainFrame, 15)
+applyStroke(mainFrame, Color3.fromRGB(68, 56, 110), 1.2, 0.2)
+
+local uiScale = Instance.new("UIScale")
+uiScale.Parent = mainFrame
+
+local dragArea = Instance.new("Frame")
+dragArea.Size = UDim2.new(1, 0, 0, 44)
+dragArea.BackgroundTransparency = 1
+dragArea.Parent = mainFrame
+
+local draggingWin, startPos, startInput = false, nil, nil
+dragArea.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingWin = true
+        startPos = mainFrame.Position
+        startInput = input.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then draggingWin = false end
+        end)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if draggingWin and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - startInput
+        mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Position = UDim2.new(0, 14, 0, 8)
+titleLbl.Size = UDim2.new(0, 260, 0, 18)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "Trích xuất Avatar + Bundle"
+titleLbl.TextColor3 = Color3.fromRGB(245, 242, 255)
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 13
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = mainFrame
+
+local subTitleLbl = Instance.new("TextLabel")
+subTitleLbl.Position = UDim2.new(0, 14, 0, 25)
+subTitleLbl.Size = UDim2.new(0, 440, 0, 15)
+subTitleLbl.BackgroundTransparency = 1
+subTitleLbl.Text = "Lấy ID áo/quần/phụ kiện/bundle để đưa vào Avatar Roblox (Brookhaven không cho script đổi trực tiếp)"
+subTitleLbl.TextColor3 = Color3.fromRGB(145, 138, 175)
+subTitleLbl.Font = Enum.Font.Gotham
+subTitleLbl.TextSize = 8
+subTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+subTitleLbl.Parent = mainFrame
+
+local topBtns = Instance.new("Frame")
+topBtns.Position = UDim2.new(1, -98, 0, 7)
+topBtns.Size = UDim2.new(0, 88, 0, 28)
+topBtns.BackgroundTransparency = 1
+topBtns.Parent = mainFrame
+
+local function makeTopBtn(txt, x, cb)
+    local b = Instance.new("TextButton")
+    b.Position = UDim2.new(0, x, 0, 0)
+    b.Size = UDim2.new(0, 28, 0, 28)
+    b.BackgroundColor3 = Color3.fromRGB(29, 25, 43)
+    b.Text = txt
+    b.TextColor3 = Color3.fromRGB(195, 188, 225)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.Parent = topBtns
+    applyCorner(b, 7)
+    b.MouseButton1Click:Connect(cb)
+end
+
+makeTopBtn("—", 0, function() mainFrame.Visible = false; reopenBtn.Visible = true end)
+makeTopBtn("✕", 30, function() gui:Destroy() end)
+
+reopenBtn.MouseButton1Click:Connect(function()
+    mainFrame.Visible = true
+    reopenBtn.Visible = false
+end)
+
+-- Search bar
+local searchBar = Instance.new("Frame")
+searchBar.Position = UDim2.new(0, 12, 0, 46)
+searchBar.Size = UDim2.new(1, -24, 0, 34)
+searchBar.BackgroundColor3 = Color3.fromRGB(26, 23, 38)
+searchBar.Parent = mainFrame
+applyCorner(searchBar, 10)
+applyStroke(searchBar, Color3.fromRGB(68, 58, 105), 1, 0.3)
+
+local searchBox = Instance.new("TextBox")
+searchBox.Position = UDim2.new(0, 10, 0, 0)
+searchBox.Size = UDim2.new(1, -48, 1, 0)
+searchBox.BackgroundTransparency = 1
+searchBox.PlaceholderText = "Username / ID / outfit:123 / bundle:123"
+searchBox.PlaceholderColor3 = Color3.fromRGB(120, 114, 150)
+searchBox.Text = ""
+searchBox.TextColor3 = Color3.fromRGB(245, 242, 255)
+searchBox.Font = Enum.Font.Gotham
+searchBox.TextSize = 11
+searchBox.TextXAlignment = Enum.TextXAlignment.Left
+searchBox.ClearTextOnFocus = false
+searchBox.Parent = searchBar
+
+local searchGoBtn = Instance.new("TextButton")
+searchGoBtn.Position = UDim2.new(1, -30, 0, 3)
+searchGoBtn.Size = UDim2.new(0, 28, 0, 28)
+searchGoBtn.BackgroundColor3 = Color3.fromRGB(78, 58, 145)
+searchGoBtn.Text = "→"
+searchGoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+searchGoBtn.Font = Enum.Font.GothamBold
+searchGoBtn.TextSize = 14
+searchGoBtn.Parent = searchBar
+applyCorner(searchGoBtn, 8)
+
+-- Preview
+local previewPanel = Instance.new("Frame")
+previewPanel.Position = UDim2.new(0, 12, 0, 86)
+previewPanel.Size = UDim2.new(0.46, -2, 0, 168)
+previewPanel.BackgroundColor3 = Color3.fromRGB(14, 13, 21)
+previewPanel.Parent = mainFrame
+applyCorner(previewPanel, 12)
+applyStroke(previewPanel, Color3.fromRGB(52, 44, 82), 1, 0.35)
+
+local previewTitle = Instance.new("TextLabel")
+previewTitle.Position = UDim2.new(0, 10, 0, 4)
+previewTitle.Size = UDim2.new(0, 140, 0, 14)
+previewTitle.BackgroundTransparency = 1
+previewTitle.Text = "XEM TRƯỚC"
+previewTitle.TextColor3 = Color3.fromRGB(150, 142, 188)
+previewTitle.Font = Enum.Font.GothamBold
+previewTitle.TextSize = 9
+previewTitle.TextXAlignment = Enum.TextXAlignment.Left
+previewTitle.Parent = previewPanel
+
+local viewport = Instance.new("ViewportFrame")
+viewport.Position = UDim2.new(0, 7, 0, 20)
+viewport.Size = UDim2.new(1, -14, 1, -50)
+viewport.BackgroundColor3 = Color3.fromRGB(18, 16, 28)
+viewport.BorderSizePixel = 0
+viewport.Ambient = Color3.fromRGB(190, 185, 210)
+viewport.LightColor = Color3.fromRGB(255, 250, 240)
+viewport.LightDirection = Vector3.new(-0.4, -0.8, -0.6)
+viewport.Parent = previewPanel
+applyCorner(viewport, 9)
+
+local fallbackImg = Instance.new("ImageLabel")
+fallbackImg.Size = UDim2.new(1, -8, 1, -8)
+fallbackImg.Position = UDim2.new(0, 4, 0, 4)
+fallbackImg.BackgroundTransparency = 1
+fallbackImg.ScaleType = Enum.ScaleType.Fit
+fallbackImg.Image = ""
+fallbackImg.Visible = false
+fallbackImg.Parent = viewport
+
+local vpPlaceholder = Instance.new("TextLabel")
+vpPlaceholder.Size = UDim2.new(1, -14, 1, -14)
+vpPlaceholder.Position = UDim2.new(0, 7, 0, 7)
+vpPlaceholder.BackgroundTransparency = 1
+vpPlaceholder.Text = "Nhập username/ID rồi bấm →"
+vpPlaceholder.TextColor3 = Color3.fromRGB(130, 124, 165)
+vpPlaceholder.Font = Enum.Font.Gotham
+vpPlaceholder.TextSize = 9
+vpPlaceholder.TextWrapped = true
+vpPlaceholder.Parent = viewport
+
+local worldModel = Instance.new("WorldModel")
+worldModel.Parent = viewport
+
+local vpCamera = Instance.new("Camera")
+vpCamera.FieldOfView = 36
+vpCamera.Parent = viewport
+viewport.CurrentCamera = vpCamera
+
+-- Info panel
+local infoPanel = Instance.new("Frame")
+infoPanel.Position = UDim2.new(0.46, 4, 0, 86)
+infoPanel.Size = UDim2.new(0.54, -14, 0, 168)
+infoPanel.BackgroundColor3 = Color3.fromRGB(23, 20, 35)
+infoPanel.Parent = mainFrame
+applyCorner(infoPanel, 12)
+applyStroke(infoPanel, Color3.fromRGB(62, 52, 98), 1, 0.35)
+
+local profileName = Instance.new("TextLabel")
+profileName.Position = UDim2.new(0, 10, 0, 8)
+profileName.Size = UDim2.new(1, -20, 0, 16)
+profileName.BackgroundTransparency = 1
+profileName.Text = "Chưa chọn hồ sơ"
+profileName.TextColor3 = Color3.fromRGB(248, 245, 255)
+profileName.Font = Enum.Font.GothamBold
+profileName.TextSize = 11
+profileName.TextXAlignment = Enum.TextXAlignment.Left
+profileName.Parent = infoPanel
+
+local profileSub = Instance.new("TextLabel")
+profileSub.Position = UDim2.new(0, 10, 0, 26)
+profileSub.Size = UDim2.new(1, -20, 0, 24)
+profileSub.BackgroundTransparency = 1
+profileSub.Text = "ID: ?"
+profileSub.TextColor3 = Color3.fromRGB(148, 140, 182)
+profileSub.Font = Enum.Font.Gotham
+profileSub.TextSize = 8
+profileSub.TextWrapped = true
+profileSub.TextXAlignment = Enum.TextXAlignment.Left
+profileSub.TextYAlignment = Enum.TextYAlignment.Top
+profileSub.Parent = infoPanel
+
+local idsBox = Instance.new("TextBox")
+idsBox.Position = UDim2.new(0, 10, 0, 54)
+idsBox.Size = UDim2.new(1, -20, 1, -86)
+idsBox.BackgroundColor3 = Color3.fromRGB(16, 14, 24)
+idsBox.BorderSizePixel = 0
+idsBox.Text = ""
+idsBox.PlaceholderText = "ID áo/quần/phụ kiện/bundle sẽ hiện ở đây"
+idsBox.PlaceholderColor3 = Color3.fromRGB(95, 90, 120)
+idsBox.TextColor3 = Color3.fromRGB(220, 215, 240)
+idsBox.Font = Enum.Font.Code
+idsBox.TextSize = 8
+idsBox.TextWrapped = true
+idsBox.TextXAlignment = Enum.TextXAlignment.Left
+idsBox.TextYAlignment = Enum.TextYAlignment.Top
+idsBox.ClearTextOnFocus = false
+idsBox.TextEditable = false
+idsBox.Parent = infoPanel
+applyCorner(idsBox, 8)
+applyStroke(idsBox, Color3.fromRGB(50, 42, 80), 1, 0.35)
+
+local copyBtn = Instance.new("TextButton")
+copyBtn.Position = UDim2.new(0, 10, 1, -28)
+copyBtn.Size = UDim2.new(0.48, -12, 0, 22)
+copyBtn.BackgroundColor3 = Color3.fromRGB(95, 76, 165)
+copyBtn.Text = "📋 Copy tất cả ID"
+copyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+copyBtn.Font = Enum.Font.GothamBold
+copyBtn.TextSize = 8
+copyBtn.Parent = infoPanel
+applyCorner(copyBtn, 7)
+
+local copyShirtBtn = Instance.new("TextButton")
+copyShirtBtn.Position = UDim2.new(0.5, 0, 1, -28)
+copyShirtBtn.Size = UDim2.new(0.5, -12, 0, 22)
+copyShirtBtn.BackgroundColor3 = Color3.fromRGB(34, 28, 52)
+copyShirtBtn.Text = "📋 Copy Quần/Áo"
+copyShirtBtn.TextColor3 = Color3.fromRGB(215, 205, 250)
+copyShirtBtn.Font = Enum.Font.GothamBold
+copyShirtBtn.TextSize = 8
+copyShirtBtn.Parent = infoPanel
+applyCorner(copyShirtBtn, 7)
+
+-- Outfits
+local outfitsPanel = Instance.new("Frame")
+outfitsPanel.Position = UDim2.new(0, 12, 0, 260)
+outfitsPanel.Size = UDim2.new(1, -24, 0, 108)
+outfitsPanel.BackgroundColor3 = Color3.fromRGB(19, 17, 28)
+outfitsPanel.Parent = mainFrame
+applyCorner(outfitsPanel, 12)
+applyStroke(outfitsPanel, Color3.fromRGB(58, 49, 92), 1, 0.35)
+
+local outfitsTitle = Instance.new("TextLabel")
+outfitsTitle.Position = UDim2.new(0, 9, 0, 4)
+outfitsTitle.Size = UDim2.new(0, 140, 0, 15)
+outfitsTitle.BackgroundTransparency = 1
+outfitsTitle.Text = "▦ Trang phục"
+outfitsTitle.TextColor3 = Color3.fromRGB(235, 228, 255)
+outfitsTitle.Font = Enum.Font.GothamBold
+outfitsTitle.TextSize = 10
+outfitsTitle.TextXAlignment = Enum.TextXAlignment.Left
+outfitsTitle.Parent = outfitsPanel
+
+local outfitsCountLbl = Instance.new("TextLabel")
+outfitsCountLbl.Position = UDim2.new(1, -320, 0, 4)
+outfitsCountLbl.Size = UDim2.new(0, 310, 0, 15)
+outfitsCountLbl.BackgroundTransparency = 1
+outfitsCountLbl.Text = "Chưa tải"
+outfitsCountLbl.TextColor3 = Color3.fromRGB(150, 142, 188)
+outfitsCountLbl.Font = Enum.Font.Gotham
+outfitsCountLbl.TextSize = 8
+outfitsCountLbl.TextXAlignment = Enum.TextXAlignment.Right
+outfitsCountLbl.Parent = outfitsPanel
+
+local outfitsScroll = Instance.new("ScrollingFrame")
+outfitsScroll.Position = UDim2.new(0, 6, 0, 21)
+outfitsScroll.Size = UDim2.new(1, -12, 1, -26)
+outfitsScroll.BackgroundTransparency = 1
+outfitsScroll.BorderSizePixel = 0
+outfitsScroll.ScrollBarThickness = 3
+outfitsScroll.ScrollBarImageColor3 = Color3.fromRGB(140, 110, 230)
+outfitsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+outfitsScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+outfitsScroll.ScrollingDirection = Enum.ScrollingDirection.X
+outfitsScroll.Parent = outfitsPanel
+
+local outfitsLayout = Instance.new("UIListLayout")
+outfitsLayout.FillDirection = Enum.FillDirection.Horizontal
+outfitsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+outfitsLayout.Padding = UDim.new(0, 6)
+outfitsLayout.Parent = outfitsScroll
+
+local outfitsEmptyLbl = Instance.new("TextLabel")
+outfitsEmptyLbl.Size = UDim2.new(1, -14, 1, -6)
+outfitsEmptyLbl.Position = UDim2.new(0, 7, 0, 3)
+outfitsEmptyLbl.BackgroundTransparency = 1
+outfitsEmptyLbl.Text = "Nhập username rồi bấm → để lấy danh sách trang phục."
+outfitsEmptyLbl.TextColor3 = Color3.fromRGB(135, 128, 170)
+outfitsEmptyLbl.Font = Enum.Font.Gotham
+outfitsEmptyLbl.TextSize = 8
+outfitsEmptyLbl.TextWrapped = true
+outfitsEmptyLbl.Parent = outfitsScroll
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Position = UDim2.new(0, 14, 1, -24)
+statusLbl.Size = UDim2.new(1, -28, 0, 14)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Sẵn sàng."
+statusLbl.TextColor3 = Color3.fromRGB(155, 148, 185)
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 8
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Parent = mainFrame
+
+---------------------------------------------------------------------------
+-- DESCRIPTION & EXTRACTION
+---------------------------------------------------------------------------
+local DESC_PROPS = {
+    "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg",
+    "Shirt", "Pants", "GraphicTShirt", "Face",
+    "HatAccessory", "HairAccessory", "FaceAccessory", "NeckAccessory",
+    "ShouldersAccessory", "FrontAccessory", "BackAccessory", "WaistAccessory",
+    "HeightScale", "WidthScale", "HeadScale", "DepthScale", "ProportionScale", "BodyTypeScale",
+    "HeadColor", "TorsoColor", "LeftArmColor", "RightArmColor", "LeftLegColor", "RightLegColor",
+    "HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3", "LeftLegColor3", "RightLegColor3",
+    "IdleAnimation", "WalkAnimation", "RunAnimation", "JumpAnimation", "FallAnimation",
+    "ClimbAnimation", "SwimAnimation", "MoodAnimation"
+}
+
+local function cloneDesc(desc)
+    if not desc then return nil end
+    local copy = Instance.new("HumanoidDescription")
+    for _, p in ipairs(DESC_PROPS) do
+        local ok, v = pcall(function() return desc[p] end)
+        if ok and v ~= nil then pcall(function() copy[p] = v end) end
+    end
+    return copy
+end
+
+local function firstIds(str)
+    local list = {}
+    for n in string.gmatch(tostring(str or ""), "%d+") do
+        table.insert(list, n)
+    end
+    return table.concat(list, ",")
+end
+
+local function buildIdText(desc, bundleIds, outfitName, outfitId)
+    if not desc then return "" end
+    local lines = {}
+    table.insert(lines, "== " .. tostring(outfitName or "Hồ sơ") .. " (ID: " .. tostring(outfitId or "profile") .. ") ==")
+    table.insert(lines, "Shirt: " .. tostring(desc.Shirt or 0))
+    table.insert(lines, "Pants: " .. tostring(desc.Pants or 0))
+    table.insert(lines, "GraphicTShirt: " .. tostring(desc.GraphicTShirt or 0))
+    table.insert(lines, "Face: " .. tostring(desc.Face or 0))
+    table.insert(lines, "Hat: " .. firstIds(desc.HatAccessory))
+    table.insert(lines, "Hair: " .. firstIds(desc.HairAccessory))
+    table.insert(lines, "FaceAcc: " .. firstIds(desc.FaceAccessory))
+    table.insert(lines, "Neck: " .. firstIds(desc.NeckAccessory))
+    table.insert(lines, "Shoulders: " .. firstIds(desc.ShouldersAccessory))
+    table.insert(lines, "Front: " .. firstIds(desc.FrontAccessory))
+    table.insert(lines, "Back: " .. firstIds(desc.BackAccessory))
+    table.insert(lines, "Waist: " .. firstIds(desc.WaistAccessory))
+    table.insert(lines, "Head: " .. firstIds(desc.Head))
+    table.insert(lines, "Torso: " .. firstIds(desc.Torso))
+    table.insert(lines, "LeftArm: " .. firstIds(desc.LeftArm))
+    table.insert(lines, "RightArm: " .. firstIds(desc.RightArm))
+    table.insert(lines, "LeftLeg: " .. firstIds(desc.LeftLeg))
+    table.insert(lines, "RightLeg: " .. firstIds(desc.RightLeg))
+    if bundleIds and #bundleIds > 0 then
+        table.insert(lines, "Bundles: " .. table.concat(bundleIds, ","))
+    end
+    return table.concat(lines, "\n")
+end
+
+local function descToHttpJson(desc)
+    local j = {}
+    j.assets = {}
+    local function addAsset(id, assetType)
+        local n = tonumber(id)
+        if n and n > 0 then
+            table.insert(j.assets, { id = n, currentVersionId = n, assetType = { id = assetType } })
+        end
+    end
+    if desc.Shirt and desc.Shirt > 0 then addAsset(desc.Shirt, 11) end
+    if desc.Pants and desc.Pants > 0 then addAsset(desc.Pants, 12) end
+    if desc.GraphicTShirt and desc.GraphicTShirt > 0 then addAsset(desc.GraphicTShirt, 2) end
+    if desc.Face and desc.Face > 0 then addAsset(desc.Face, 18) end
+    local function addMany(str, at)
+        for n in string.gmatch(tostring(str or ""), "%d+") do addAsset(n, at) end
+    end
+    addMany(desc.HatAccessory, 8)
+    addMany(desc.HairAccessory, 41)
+    addMany(desc.FaceAccessory, 42)
+    addMany(desc.NeckAccessory, 43)
+    addMany(desc.ShouldersAccessory, 44)
+    addMany(desc.FrontAccessory, 45)
+    addMany(desc.BackAccessory, 46)
+    addMany(desc.WaistAccessory, 47)
+    return j
+end
+
+---------------------------------------------------------------------------
+-- CAMERA & RENDER PREVIEW (AN TOÀN)
+---------------------------------------------------------------------------
+local function updateViewportCamera()
+    local yaw, pitch = math.rad(State.cameraYaw), math.rad(State.cameraPitch)
+    local target = Vector3.new(0, 2.2, 0)
+    local offset = Vector3.new(
+        math.sin(yaw) * math.cos(pitch),
+        math.sin(pitch),
+        math.cos(yaw) * math.cos(pitch)
+    ) * State.cameraDistance
+    vpCamera.CFrame = CFrame.new(target + offset, target)
+end
+
+local function fitModel(model)
+    if not model then return end
+    local ok, cf, size = pcall(function() return model:GetBoundingBox() end)
+    if ok and cf then
+        local shift = Vector3.new(-cf.Position.X, -cf.Position.Y + size.Y * 0.5, -cf.Position.Z)
+        model:PivotTo(model:GetPivot() + shift)
+        State.cameraDistance = math.clamp(size.Y * 1.5, 5, 14)
+    else
+        State.cameraDistance = 6.5
+    end
+    updateViewportCamera()
+end
+
+local function clearPreview()
+    worldModel:ClearAllChildren()
+    State.model = nil
+    fallbackImg.Visible = false
+    fallbackImg.Image = ""
+    vpPlaceholder.Visible = true
+end
+
+local function renderThumbnailFallback(userId, outfitId)
+    fallbackImg.Visible = true
+    if outfitId and outfitId ~= "profile" then
+        fallbackImg.Image = string.format("rbxthumb://type=Outfit&id=%d&w=420&h=420", outfitId)
+    else
+        fallbackImg.Image = string.format("rbxthumb://type=Avatar&id=%d&w=420&h=420", userId)
+    end
+    vpPlaceholder.Visible = false
+end
+
+local function renderProfileModel(userId)
+    State.renderToken += 1
+    local token = State.renderToken
+    clearPreview()
+    vpPlaceholder.Text = "Đang tải mô hình..."
+
+    task.spawn(function()
+        local ok, model = pcall(function()
+            return Players:GetCharacterAppearanceAsync(userId)
+        end)
+        if token ~= State.renderToken then
+            if model then pcall(function() model:Destroy() end) end
+            return
+        end
+        if not ok or not model then
+            renderThumbnailFallback(userId, nil)
+            return
+        end
+        local ok2, hasHumanoid = pcall(function()
+            return model:FindFirstChildOfClass("Humanoid") ~= nil
+        end)
+        if not ok2 or not hasHumanoid then
+            pcall(function() model:Destroy() end)
+            renderThumbnailFallback(userId, nil)
+            return
+        end
+        vpPlaceholder.Visible = false
+        model.Parent = worldModel
+        State.model = model
+        fitModel(model)
+    end)
+end
+
+local function renderDescriptionModel(desc, userId, outfitId)
+    State.renderToken += 1
+    local token = State.renderToken
+    clearPreview()
+    vpPlaceholder.Text = "Đang dựng mô hình..."
+
+    task.spawn(function()
+        local ok, model = pcall(function()
+            return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+        end)
+        if not ok or not model then
+            ok, model = pcall(function()
+                return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R6)
+            end)
+        end
+        if token ~= State.renderToken then
+            if model then pcall(function() model:Destroy() end) end
+            return
+        end
+        if not ok or not model then
+            renderThumbnailFallback(userId, outfitId)
+            return
+        end
+        -- Kiểm tra sơ bộ xem thân có tồn tại không, tránh hiện mô hình rời
+        local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
+        if not torso then
+            pcall(function() model:Destroy() end)
+            renderThumbnailFallback(userId, outfitId)
+            return
+        end
+        vpPlaceholder.Visible = false
+        model.Parent = worldModel
+        State.model = model
+        fitModel(model)
+    end)
+end
+
+viewport.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        State.dragging = true
+        State.lastInput = Vector2.new(input.Position.X, input.Position.Y)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if not State.dragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        local cur = Vector2.new(input.Position.X, input.Position.Y)
+        local d = cur - State.lastInput
+        State.lastInput = cur
+        State.cameraYaw -= d.X * 0.6
+        State.cameraPitch = math.clamp(State.cameraPitch + d.Y * 0.4, -35, 45)
+        updateViewportCamera()
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        State.dragging = false
+    end
+end)
+
+---------------------------------------------------------------------------
+-- FETCH OUTFITS
+---------------------------------------------------------------------------
+local function clearOutfitCards()
+    for _, c in ipairs(State.outfitCards) do
+        if c and c.Parent then c:Destroy() end
+    end
+    State.outfitCards = {}
+end
+
+local function showExtracted(outfitName, outfitId, desc, bundleIds)
+    State.currentOutfitName = outfitName
+    State.currentOutfitId = outfitId
+    local text = buildIdText(desc, bundleIds, outfitName, outfitId)
+    State.lastExtractText = text
+    idsBox.Text = text
+    profileSub.Text = string.format("Bộ: %s\nID: %s", outfitName, tostring(outfitId))
+    renderDescriptionModel(desc, State.userId, outfitId ~= "profile" and outfitId or nil)
+end
+
+local function fetchOutfit(outfitId, outfitName, card)
+    statusLbl.Text = "Đang tải outfit " .. tostring(outfitName) .. "..."
+    task.spawn(function()
+        local desc = nil
+        local bundles = {}
+        if type(Players.GetHumanoidDescriptionFromOutfitId) == "function" then
+            local ok, d = pcall(function() return Players:GetHumanoidDescriptionFromOutfitId(outfitId) end)
+            if ok and d then desc = cloneDesc(d) end
+        end
+        local detail = httpGetJson("https://avatar.roblox.com/v1/outfits/" .. tostring(outfitId) .. "/details", 4)
+        if not desc and detail then
+            desc = Instance.new("HumanoidDescription")
+            if type(detail.bodyColors) == "table" then
+                local bc = detail.bodyColors
+                local function setc(bp, cp, val)
+                    local n = tonumber(val)
+                    if n then
+                        local ok, b = pcall(function() return BrickColor.new(n) end)
+                        if ok and b then pcall(function() desc[bp] = b end); pcall(function() desc[cp] = b.Color end) end
+                    end
+                end
+                setc("HeadColor", "HeadColor3", bc.headColor)
+                setc("TorsoColor", "TorsoColor3", bc.torsoColor)
+                setc("LeftArmColor", "LeftArmColor3", bc.leftArmColor)
+                setc("RightArmColor", "RightArmColor3", bc.rightArmColor)
+                setc("LeftLegColor", "LeftLegColor3", bc.leftLegColor)
+                setc("RightLegColor", "RightLegColor3", bc.rightLegColor)
+            end
+            if type(detail.assets) == "table" then
+                for _, a in ipairs(detail.assets) do
+                    local id = tonumber(a.id or a.assetId or 0)
+                    local typeId = tonumber(a.assetType and (a.assetType.id or a.assetType.Id) or 0)
+                    if id and id > 0 then
+                        if typeId == 11 then desc.Shirt = id
+                        elseif typeId == 12 then desc.Pants = id
+                        elseif typeId == 2 then desc.GraphicTShirt = id
+                        elseif typeId == 18 then desc.Face = id end
+                    end
+                end
+            end
+        end
+        if detail and type(detail.bundles) == "table" then
+            for _, b in ipairs(detail.bundles) do
+                local bid = tonumber(type(b) == "table" and (b.id or b.Id) or b)
+                if bid then table.insert(bundles, bid) end
+            end
+        end
+        if not desc then
+            statusLbl.Text = "Không lấy được outfit."
+            return
+        end
+        showExtracted(outfitName, outfitId, desc, bundles)
+        statusLbl.Text = "Đã trích xuất outfit."
+    end)
+end
+
+local function createOutfitCard(name, id, thumb, isProfile)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(0, 70, 0, 78)
+    card.BackgroundColor3 = Color3.fromRGB(25, 22, 37)
+    card.LayoutOrder = #State.outfitCards + 1
+    card.Parent = outfitsScroll
+    applyCorner(card, 10)
+    applyStroke(card, Color3.fromRGB(52, 45, 80), 1, 0.3)
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.Parent = card
+
+    local img = Instance.new("ImageLabel")
+    img.Size = UDim2.new(0, 52, 0, 52)
+    img.Position = UDim2.new(0.5, -26, 0, 4)
+    img.BackgroundColor3 = Color3.fromRGB(16, 14, 24)
+    img.ScaleType = Enum.ScaleType.Fit
+    img.Image = thumb or ""
+    img.Parent = card
+    applyCorner(img, 8)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -4, 0, 16)
+    lbl.Position = UDim2.new(0, 2, 1, -18)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name or "Bộ"
+    lbl.TextColor3 = Color3.fromRGB(210, 202, 240)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 8
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Parent = card
+
+    btn.MouseButton1Click:Connect(function()
+        if isProfile then
+            showExtracted("Hồ sơ", "profile", State.desc, State.bundleIds)
+            renderProfileModel(State.userId)
+            statusLbl.Text = "Đang xem hồ sơ."
+        else
+            fetchOutfit(id, name, card)
+        end
+    end)
+
+    table.insert(State.outfitCards, card)
+    return card
+end
+
+local function loadOutfits(userId)
+    clearOutfitCards()
+    outfitsEmptyLbl.Visible = false
+    createOutfitCard("Hồ sơ", "profile", string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", userId), true)
+
+    task.spawn(function()
+        local data = httpGetJson(string.format("https://avatar.roblox.com/v1/users/%d/outfits?limit=50&page=1", userId), 5)
+        local list = data and (data.data or data.outfits)
+        if type(list) ~= "table" or #list == 0 then
+            outfitsCountLbl.Text = "Không có/không lấy được outfit"
+            outfitsEmptyLbl.Visible = true
+            outfitsEmptyLbl.Text = "Không lấy được danh sách outfit (API chặn hoặc tài khoản riêng tư). Vẫn có nút Hồ sơ."
+            return
+        end
+        for _, item in ipairs(list) do
+            if type(item) == "table" and item.id then
+                createOutfitCard(item.name or tostring(item.id), item.id,
+                    string.format("rbxthumb://type=Outfit&id=%d&w=150&h=150", item.id), false)
+            end
+        end
+        outfitsCountLbl.Text = string.format("%d outfit · chạm để trích xuất", #State.outfitCards)
+    end)
+end
+
+---------------------------------------------------------------------------
+-- LOAD PROFILE
+---------------------------------------------------------------------------
+local function resolveUser(query)
+    query = (query or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@", "")
+    if query == "" then return nil end
+    local num = tonumber(query)
+    if num then
+        local username, display = "User_" .. tostring(num), nil
+        local ok, name = pcall(function() return Players:GetNameFromUserIdAsync(num) end)
+        if ok and name then username = name end
+        display = username
+        local info = httpGetJson("https://users.roblox.com/v1/users/" .. tostring(num), 2)
+        if info then
+            username = info.name or username
+            display = info.displayName or username
+        end
+        return num, username, display
+    end
+    local id = nil
+    local ok, res = pcall(function() return Players:GetUserIdFromNameAsync(query) end)
+    if ok and res then id = res end
+    if not id then
+        local data = httpGetJson("https://api.roblox.com/users/get-by-username?username=" .. encodeUrl(query), 3)
+        if data then id = data.Id or data.id end
+    end
+    if not id then return nil end
+    local username, display = query, query
+    local info = httpGetJson("https://users.roblox.com/v1/users/" .. tostring(id), 2)
+    if info then
+        username = info.name or username
+        display = info.displayName or username
+    end
+    return id, username, display
+end
+
+local function loadProfile(query)
+    query = (query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if query == "" then return end
+
+    local bundleMatch = query:match("^[Bb]undle:(%d+)$")
+    if bundleMatch then
+        local id = tonumber(bundleMatch)
+        statusLbl.Text = "Đang lấy bundle " .. tostring(id) .. "..."
+        profileName.Text = "Bundle #" .. tostring(id)
+        local data = httpGetJson("https://catalog.roblox.com/v1/bundles/details?bundleIds=" .. tostring(id), 4)
+        local items = {}
+        if type(data) == "table" then
+            local b = (type(data.data) == "table" and data.data[1]) or data
+            items = b and (b.items or b.Items) or {}
+        end
+        local lines = { "== Bundle " .. tostring(id) .. " ==" }
+        for _, item in ipairs(items) do
+            if type(item) == "table" then
+                table.insert(lines, string.format("%s: %s (type %s)", tostring(item.name or "?"),
+                    tostring(item.id or item.Id or "?"), tostring(item.type or item.Type or "?")))
+            end
+        end
+        idsBox.Text = table.concat(lines, "\n")
+        State.lastExtractText = idsBox.Text
+        profileSub.Text = "Bundle ID: " .. tostring(id)
+        fallbackImg.Visible = true
+        fallbackImg.Image = string.format("rbxthumb://type=BundleThumbnail&id=%d&w=420&h=420", id)
+        vpPlaceholder.Visible = false
+        return
+    end
+
+    local outfitMatch = query:match("^[Oo]utfit:(%d+)$")
+    if outfitMatch then
+        fetchOutfit(tonumber(outfitMatch), "Outfit " .. outfitMatch)
+        return
+    end
+
+    profileName.Text = "Đang tìm người dùng..."
+    statusLbl.Text = "Đang tìm..."
+    outfitsCountLbl.Text = "Đang tải..."
+
+    task.spawn(function()
+        local userId, username, displayName = resolveUser(query)
+        if not userId then
+            profileName.Text = "Không tìm thấy người dùng"
+            profileSub.Text = "Kiểm tra lại username hoặc ID."
+            statusLbl.Text = "Lỗi: không tìm thấy."
+            return
+        end
+        State.userId = userId
+        State.username = username
+        State.displayName = displayName
+
+        profileName.Text = string.format("%s (@%s)", displayName, username)
+        profileSub.Text = string.format("ID: %d • Đang tải...", userId)
+
+        local desc = nil
+        local bundles = {}
+        local ok, engineDesc = pcall(function()
+            return Players:GetHumanoidDescriptionFromUserId(userId)
+        end)
+        if ok and engineDesc then desc = cloneDesc(engineDesc) end
+
+        local avatarJson = httpGetJson("https://avatar.roblox.com/v1/users/" .. tostring(userId) .. "/avatar", 5)
+        if avatarJson then
+            if type(avatarJson.bundles) == "table" then
+                for _, b in ipairs(avatarJson.bundles) do
+                    local bid = tonumber(type(b) == "table" and (b.id or b.Id) or b)
+                    if bid then table.insert(bundles, bid) end
+                end
+            end
+            if not desc then
+                desc = Instance.new("HumanoidDescription")
+                if type(avatarJson.assets) == "table" then
+                    for _, a in ipairs(avatarJson.assets) do
+                        local id = tonumber(a.id or a.assetId or 0)
+                        local t = tonumber(a.assetType and (a.assetType.id or a.assetType.Id) or 0)
+                        if id and id > 0 then
+                            if t == 11 then desc.Shirt = id
+                            elseif t == 12 then desc.Pants = id
+                            elseif t == 2 then desc.GraphicTShirt = id
+                            elseif t == 18 then desc.Face = id
+                            elseif t == 8 then desc.HatAccessory = tostring(id)
+                            elseif t == 41 then desc.HairAccessory = tostring(id)
+                            elseif t == 42 then desc.FaceAccessory = tostring(id)
+                            elseif t == 43 then desc.NeckAccessory = tostring(id)
+                            elseif t == 44 then desc.ShouldersAccessory = tostring(id)
+                            elseif t == 45 then desc.FrontAccessory = tostring(id)
+                            elseif t == 46 then desc.BackAccessory = tostring(id)
+                            elseif t == 47 then desc.WaistAccessory = tostring(id) end
+                        end
+                    end
+                end
+            end
+        end
+
+        if not desc then
+            profileSub.Text = "Không tải được avatar."
+            statusLbl.Text = "Lỗi tải avatar."
+            return
+        end
+
+        State.desc = desc
+        State.bundleIds = bundles
+
+        profileSub.Text = string.format("ID: %d • Đã tải\nChọn outfit bên dưới để trích xuất ID.", userId)
+        idsBox.Text = buildIdText(desc, bundles, "Hồ sơ", "profile")
+        State.lastExtractText = idsBox.Text
+        renderProfileModel(userId)
+        loadOutfits(userId)
+        statusLbl.Text = "Đã tải hồ sơ. Chạm outfit để lấy ID."
+    end)
+end
+
+---------------------------------------------------------------------------
+-- BUTTONS
+---------------------------------------------------------------------------
+searchGoBtn.MouseButton1Click:Connect(function() loadProfile(searchBox.Text) end)
+searchBox.FocusLost:Connect(function(enter)
+    if enter then loadProfile(searchBox.Text) end
+end)
+
+copyBtn.MouseButton1Click:Connect(function()
+    if State.lastExtractText == "" then
+        statusLbl.Text = "Chưa có dữ liệu để copy."
+        return
+    end
+    if copyToClipboard(State.lastExtractText) then
+        statusLbl.Text = "Đã copy toàn bộ ID vào clipboard."
+        copyBtn.Text = "✓ Đã copy"
+        task.delay(1.5, function() copyBtn.Text = "📋 Copy tất cả ID" end)
+    else
+        statusLbl.Text = "Executor không hỗ trợ setclipboard — hãy bôi đen ô ID để copy thủ công."
+    end
+end)
+
+copyShirtBtn.MouseButton1Click:Connect(function()
+    if not State.desc then
+        statusLbl.Text = "Chưa chọn avatar."
+        return
+    end
+    local text = string.format("Shirt: %d\nPants: %d\nTShirt: %d",
+        tonumber(State.desc.Shirt) or 0, tonumber(State.desc.Pants) or 0, tonumber(State.desc.GraphicTShirt) or 0)
+    if copyToClipboard(text) then
+        statusLbl.Text = "Đã copy ID áo/quần/T-Shirt."
+        copyShirtBtn.Text = "✓ Đã copy"
+        task.delay(1.5, function() copyShirtBtn.Text = "📋 Copy Quần/Áo" end)
+    else
+        statusLbl.Text = "Không hỗ trợ clipboard, xem trong ô ID bên phải."
+    end
+end)
+
+---------------------------------------------------------------------------
+-- START
+---------------------------------------------------------------------------
+task.defer(function()
+    local cam = workspace.CurrentCamera
+    if cam then
+        local vp = cam.ViewportSize
+        local s = 1
+        if vp and vp.X > 0 and vp.Y > 0 then
+            s = math.min((vp.X - 16) / 580, (vp.Y - 16) / 420, 1)
+        end
+        if s < 0.42 then s = 0.42 end
+        uiScale.Scale = s
+        cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            local vp2 = cam.ViewportSize
+            if vp2 and vp2.X > 0 and vp2.Y > 0 then
+                local s2 = math.min((vp2.X - 16) / 580, (vp2.Y - 16) / 420, 1)
+                if s2 < 0.42 then s2 = 0.42 end
+                uiScale.Scale = s2
+            end
+        end)
+    end
+end)
+
+updateViewportCamera()
